@@ -5,7 +5,7 @@ import settingService from '../service/setting-service';
 import attService from '../service/att-service';
 import constant from '../const/constant';
 import fileUtils from '../utils/file-utils';
-import { emailConst, isDel, settingConst } from '../const/entity-const';
+import { emailConst, isDel, settingConst, userConst } from '../const/entity-const';
 import emailUtils from '../utils/email-utils';
 import roleService from '../service/role-service';
 import userService from '../service/user-service';
@@ -13,8 +13,13 @@ import telegramService from '../service/telegram-service';
 import aiService from '../service/ai-service';
 import webhookService from '../service/webhook-service';
 import { notifyMailWs } from '../websocket/notify';
+import { saveWildcardDelivery } from './wildcard-delivery';
 
-export async function email(message, env, ctx) {
+export function email(message, env, ctx) {
+	return processInboundEmail(message, env, ctx);
+}
+
+export async function processInboundEmail(message, env, ctx, deliveryId) {
 
 	try {
 
@@ -45,21 +50,10 @@ export async function email(message, env, ctx) {
 			return;
 		}
 
-		const reader = message.raw.getReader();
-		let content = '';
-
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			content += new TextDecoder().decode(value);
-		}
-
-		const email = await PostalMime.parse(content);
-
-
-		const blockFlag = checkBlock(blackSubject, blackContent, blackFrom, email);
-
-		if (blockFlag) {
+		const wildcard = deliveryId !== undefined;
+		const email = await PostalMime.parse(message.raw);
+		const fromAddress = email.from?.address || '';
+		if ((wildcard && !fromAddress) || checkBlock(blackSubject, blackContent, blackFrom, email)) {
 			message.setReject('Message rejected');
 			return;
 		}
@@ -73,27 +67,33 @@ export async function email(message, env, ctx) {
 			}
 		}
 
-		if (!account && noRecipient === settingConst.noRecipient.CLOSE) {
+		if ((!account && noRecipient === settingConst.noRecipient.CLOSE)
+			|| (wildcard && account?.isDel !== isDel.NORMAL)) {
 			message.setReject('Recipient not found');
 			return;
 		}
 
-		let userRow = {}
-
-		if (account) {
-			 userRow = await userService.selectByIdIncludeDel({ env: env }, account.userId);
+		const userRow = account ? await userService.selectByIdIncludeDel({ env }, account.userId) : null;
+		if (wildcard && (userRow?.isDel !== isDel.NORMAL || userRow.status !== userConst.status.NORMAL)) {
+			message.setReject('Recipient not found');
+			return;
 		}
 
 		if (account && userRow.email !== env.admin) {
 
-			let { banEmail, availDomain } = await roleService.selectByUserId({ env: env }, account.userId);
+			const role = await roleService.selectByUserId({ env }, account.userId);
+			if (wildcard && !role) {
+				message.setReject('Recipient not found');
+				return;
+			}
+			const { banEmail, availDomain } = role;
 
-			if (!roleService.hasAvailDomainPerm(availDomain, message.to)) {
+			if (!roleService.hasAvailDomainPerm(availDomain, message.to, env)) {
 				message.setReject('The recipient is not authorized to use this domain.');
 				return;
 			}
 
-			if(roleService.isBanEmail(banEmail, email.from.address)) {
+			if(roleService.isBanEmail(banEmail, fromAddress)) {
 				message.setReject('The recipient is disabled from receiving emails.');
 				return;
 			}
@@ -107,7 +107,6 @@ export async function email(message, env, ctx) {
 
 		const toName = email.to.find(item => item.address === message.to)?.name || '';
 		const code = await aiService.extractCode({ env }, email, { aiCode, aiCodeFilter });
-		const fromAddress = email.from?.address || '';
 
 		const params = {
 			toEmail: message.to,
@@ -127,8 +126,8 @@ export async function email(message, env, ctx) {
 			messageId: email.messageId,
 			userId: account ? account.userId : 0,
 			accountId: account ? account.accountId : 0,
-			isDel: isDel.DELETE,
-			status: emailConst.status.SAVING
+			isDel: wildcard ? isDel.NORMAL : isDel.DELETE,
+			status: wildcard ? emailConst.status.RECEIVE : emailConst.status.SAVING
 		};
 
 		const attachments = [];
@@ -144,23 +143,30 @@ export async function email(message, env, ctx) {
 			}
 		}
 
-		let emailRow = await emailService.receive({ env }, params, cidAttachments, r2Domain);
+		let emailRow;
+		if (wildcard) {
+			params.content = emailService.imgReplace(params.content, cidAttachments, r2Domain);
+			emailRow = await saveWildcardDelivery({ env }, deliveryId, params, attachments);
+			if (!emailRow) return;
+		} else {
+			emailRow = await emailService.receive({ env }, params, cidAttachments, r2Domain);
 
-		attachments.forEach(attachment => {
-			attachment.emailId = emailRow.emailId;
-			attachment.userId = emailRow.userId;
-			attachment.accountId = emailRow.accountId;
-		});
-
-		try {
-			if (attachments.length > 0) {
-				await attService.addAtt({ env }, attachments);
+			for (const attachment of attachments) {
+				attachment.emailId = emailRow.emailId;
+				attachment.userId = emailRow.userId;
+				attachment.accountId = emailRow.accountId;
 			}
-		} catch (e) {
-			console.error(e);
-		}
 
-		emailRow = await emailService.completeReceive({ env }, account ? emailConst.status.RECEIVE : emailConst.status.NOONE, emailRow.emailId);
+			try {
+				if (attachments.length > 0) {
+					await attService.addAtt({ env }, attachments);
+				}
+			} catch (e) {
+				console.error(e);
+			}
+
+			emailRow = await emailService.completeReceive({ env }, account ? emailConst.status.RECEIVE : emailConst.status.NOONE, emailRow.emailId);
+		}
 
 		// 有账号才推个人收件箱；无人收件（无 account / userId=0）只推全部邮件。
 		notifyMailWs(env, ctx, emailRow);
@@ -182,7 +188,7 @@ export async function email(message, env, ctx) {
 		}
 
 		//转发到其他邮箱
-		if (forwardStatus === settingConst.forwardStatus.OPEN && forwardEmail) {
+		if (typeof message.forward === 'function' && forwardStatus === settingConst.forwardStatus.OPEN && forwardEmail) {
 
 			const emails = forwardEmail.split(',');
 
@@ -204,7 +210,7 @@ export async function email(message, env, ctx) {
 		}
 
 	} catch (e) {
-		console.error('邮件接收异常: ', e);
+		if (deliveryId === undefined) console.error('邮件接收异常: ', e);
 		throw e
 	}
 }
@@ -227,8 +233,9 @@ function checkBlock(blackSubjectStr, blackContentStr, blackFromStr, email) {
 		}
 	}
 
+	const fromAddress = email.from?.address || '';
 	for (const blackFrom of blackFromList) {
-		if (email.from.address === blackFrom || emailUtils.getDomain(email.from.address) === blackFrom) {
+		if (fromAddress === blackFrom || emailUtils.getDomain(fromAddress) === blackFrom) {
 			return true
 		}
 	}

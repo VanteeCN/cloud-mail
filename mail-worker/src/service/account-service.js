@@ -1,6 +1,7 @@
 import BizError from '../error/biz-error';
 import verifyUtils from '../utils/verify-utils';
 import emailUtils from '../utils/email-utils';
+import { isMailAddressOnSite } from '../utils/mail-domains';
 import userService from './user-service';
 import emailService from './email-service';
 import orm from '../entity/orm';
@@ -35,7 +36,7 @@ const accountService = {
 			throw new BizError(t('notEmail'));
 		}
 
-		if (!c.env.domain.includes(emailUtils.getDomain(email))) {
+		if (!isMailAddressOnSite(c.env, email)) {
 			throw new BizError(t('notExistDomain'));
 		}
 
@@ -75,7 +76,7 @@ const accountService = {
 				if(userAccountCount >= roleRow.accountCount) throw new BizError(t('accountLimit'), 403);
 			}
 
-			if(!roleService.hasAvailDomainPerm(roleRow.availDomain, email)) {
+			if(!roleService.hasAvailDomainPerm(roleRow.availDomain, email, c.env)) {
 				throw new BizError(t('noDomainPermAdd'),403)
 			}
 

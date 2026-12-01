@@ -5,6 +5,7 @@ import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import saltHashUtils from '../utils/crypto-utils';
 import cryptoUtils from '../utils/crypto-utils';
 import emailUtils from '../utils/email-utils';
+import { isMailAddressOnSite } from '../utils/mail-domains';
 import roleService from './role-service';
 import verifyUtils from '../utils/verify-utils';
 import { t } from '../i18n/i18n';
@@ -107,7 +108,7 @@ const publicService = {
 				throw new BizError(t('notEmail'));
 			}
 
-			if (!c.env.domain.includes(emailUtils.getDomain(emailRow.email))) {
+			if (!isMailAddressOnSite(c.env, emailRow.email)) {
 				throw new BizError(t('notEmailDomain'));
 			}
 
@@ -127,7 +128,12 @@ const publicService = {
 		const roleList = await roleService.roleSelectUse(c);
 		const defRole = roleList.find(roleRow => roleRow.isDefault === roleConst.isDefault.OPEN);
 
-		const userList = [];
+		const statements = [];
+		const insertUser = c.env.db.prepare(`INSERT INTO user
+			(email, password, salt, type, os, browser, active_ip, create_ip, device, active_time, create_time)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+		const insertAccount = c.env.db.prepare(`INSERT INTO account (email, name, user_id)
+			SELECT ?, ?, user_id FROM user WHERE email = ? COLLATE NOCASE`);
 
 		for (const emailRow of list) {
 			let { email, hash, salt, roleName } = emailRow;
@@ -138,21 +144,13 @@ const publicService = {
 				type = roleRow ? roleRow.roleId : type;
 			}
 
-			const userSql = `INSERT INTO user (email, password, salt, type, os, browser, active_ip, create_ip, device, active_time, create_time)
-			VALUES ('${email}', '${hash}', '${salt}', '${type}', '${os}', '${browser}', '${activeIp}', '${activeIp}', '${device}', '${activeTime}', '${activeTime}')`
-
-			const accountSql = `INSERT INTO account (email, name, user_id)
-			VALUES ('${email}', '${emailUtils.getName(email)}', 0);`;
-
-			userList.push(c.env.db.prepare(userSql));
-			userList.push(c.env.db.prepare(accountSql));
+			statements.push(insertUser.bind(email, hash, salt, type, os, browser, activeIp, activeIp, device, activeTime, activeTime));
+			statements.push(insertAccount.bind(email, emailUtils.getName(email), email));
 
 		}
 
-		userList.push(c.env.db.prepare(`UPDATE account SET user_id = (SELECT user_id FROM user WHERE user.email = account.email) WHERE user_id = 0;`))
-
 		try {
-			await c.env.db.batch(userList);
+			await c.env.db.batch(statements);
 		} catch (e) {
 			if(e.message.includes('SQLITE_CONSTRAINT')) {
 				throw new BizError(t('emailExistDatabase'))

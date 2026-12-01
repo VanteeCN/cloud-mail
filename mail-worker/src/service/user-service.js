@@ -21,6 +21,7 @@ import oauthService from "./oauth-service";
 import settingService from './setting-service';
 import starService from './star-service';
 import userContext from '../security/user-context';
+import { isMailAddressOnSite } from '../utils/mail-domains';
 
 const userService = {
 
@@ -387,7 +388,7 @@ const userService = {
 
 		let { email, type, password } = params;
 
-		if (!c.env.domain.includes(emailUtils.getDomain(email))) {
+		if (!isMailAddressOnSite(c.env, email)) {
 			throw new BizError(t('notEmailDomain'));
 		}
 

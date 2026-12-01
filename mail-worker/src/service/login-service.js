@@ -1,6 +1,7 @@
 import BizError from '../error/biz-error';
 import userService from './user-service';
 import emailUtils from '../utils/email-utils';
+import { isMailAddressOnSite } from '../utils/mail-domains';
 import { isDel, settingConst, userConst } from '../const/entity-const';
 import JwtUtils from '../utils/jwt-utils';
 import { v4 as uuidv4 } from 'uuid';
@@ -61,7 +62,7 @@ const loginService = {
 			throw new BizError(t('pwdMinLength'));
 		}
 
-		if (!c.env.domain.includes(emailUtils.getDomain(email))) {
+		if (!isMailAddressOnSite(c.env, email)) {
 			throw new BizError(t('notEmailDomain'));
 		}
 
@@ -100,7 +101,7 @@ const loginService = {
 
 		const roleRow = await roleService.selectById(c, type || defType);
 
-		if(!roleService.hasAvailDomainPerm(roleRow.availDomain, email)) {
+		if(!roleService.hasAvailDomainPerm(roleRow.availDomain, email, c.env)) {
 
 			if (type) {
 				throw new BizError(t('noDomainPermRegKey'),403)
@@ -196,7 +197,7 @@ const loginService = {
 
 	async useDefaultRole(c, email) {
 		const defaultRole = await roleService.selectDefaultRole(c)
-		if (!roleService.hasAvailDomainPerm(defaultRole.availDomain, email)) {
+		if (!roleService.hasAvailDomainPerm(defaultRole.availDomain, email, c.env)) {
 			throw new BizError(t('noDomainPermReg'), 403)
 		}
 		return defaultRole.roleId

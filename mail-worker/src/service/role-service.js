@@ -10,6 +10,7 @@ import user from '../entity/user';
 import verifyUtils from '../utils/verify-utils';
 import { t } from '../i18n/i18n.js';
 import emailUtils from '../utils/email-utils';
+import { isWildcardMailAddress, matchesWildcardDomain } from '../utils/mail-domains';
 
 const roleService = {
 
@@ -154,7 +155,7 @@ const roleService = {
 		return orm(c).select(role).from(user).leftJoin(role, eq(role.roleId, user.type)).where(eq(user.userId, userId)).get();
 	},
 
-	hasAvailDomainPerm(availDomain, email) {
+	hasAvailDomainPerm(availDomain, email, env) {
 
 		availDomain = availDomain.split(',').filter(item => item !== '');
 
@@ -162,13 +163,12 @@ const roleService = {
 			return true
 		}
 
-		const availIndex = availDomain.findIndex(item => {
-			const domain = emailUtils.getDomain(email.toLowerCase());
-			const availDomainItem = item.toLowerCase();
-			return domain === availDomainItem
-		})
-
-		return availIndex > -1
+		const domain = emailUtils.getDomain(email).toLowerCase();
+		const wildcardEnabled = env && isWildcardMailAddress(env, email);
+		return availDomain.some(item => {
+			const rule = item.toLowerCase();
+			return domain === rule || (wildcardEnabled && matchesWildcardDomain(domain, rule));
+		});
 	},
 
 	selectByName(c, roleName) {

@@ -15,6 +15,11 @@ import { ATT_CACHE_CONTROL, isDangerousAttType, isSafeInlineAtt } from '../utils
 const attService = {
 
 	async addAtt(c, attachments) {
+		await this.putAttachmentObjects(c, attachments);
+		await orm(c).insert(att).values(attachments).run();
+	},
+
+	async putAttachmentObjects(c, attachments) {
 
 		for (let attachment of attachments) {
 
@@ -36,8 +41,6 @@ const attService = {
 			await r2Service.putObj(c, attachment.key, attachment.content, metadate);
 
 		}
-
-		await orm(c).insert(att).values(attachments).run();
 	},
 
 	list(c, params, userId) {

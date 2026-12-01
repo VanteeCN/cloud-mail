@@ -20,6 +20,7 @@ import dayjs from 'dayjs';
 import kvConst from '../const/kv-const';
 import { t } from '../i18n/i18n'
 import domainUtils from '../utils/domain-uitls';
+import { isMailAddressOnSite } from '../utils/mail-domains';
 import account from "../entity/account";
 import { att } from '../entity/att';
 import telegramService from './telegram-service';
@@ -435,7 +436,7 @@ const emailService = {
 		ccEmail.forEach(address => takenAddress.add(address.toLowerCase()));
 		bccEmail = bccEmail.filter(address => !takenAddress.has(address.toLowerCase()));
 
-		const { resendTokens, r2Domain, send, domainList } = await settingService.query(c);
+		const { resendTokens, r2Domain, send } = await settingService.query(c);
 
 		// 引用正文里的 /proxy?url= 还原成原始外链再发。
 		content = proxyService.restoreHtml(content);
@@ -459,10 +460,7 @@ const emailService = {
 		const quotaCount = receiveEmail.length + copyCount;
 
 		//判断接收方是不是全部为站内邮箱
-		const allInternal = [...receiveEmail, ...ccEmail, ...bccEmail].every(email => {
-			const domain = '@' + emailUtils.getDomain(email);
-			return domainList.includes(domain);
-		});
+		const allInternal = [...receiveEmail, ...ccEmail, ...bccEmail].every(address => isMailAddressOnSite(c.env, address));
 
 		if (c.env.admin !== userRow.email) {
 
@@ -505,7 +503,7 @@ const emailService = {
 
 		if (c.env.admin !== userRow.email) {
 			//用户没有这个域名的使用权限
-			if(!roleService.hasAvailDomainPerm(roleRow.availDomain, accountRow.email)) {
+			if(!roleService.hasAvailDomainPerm(roleRow.availDomain, accountRow.email, c.env)) {
 				throw new BizError(t('noDomainPermSend'),403)
 			}
 
@@ -1026,7 +1024,7 @@ const emailService = {
 				//如果收件人没有这个域名的使用权限和有邮件拦截，就把邮件改为拒收状态
 				if (email !== c.env.admin) {
 
-					if (!roleService.hasAvailDomainPerm(availDomain, email)) {
+				if (!roleService.hasAvailDomainPerm(availDomain, email, c.env)) {
 						emailValues.status = emailConst.status.BOUNCED;
 						emailValues.message = `The recipient <${email}> is not authorized to use this domain.`;
 					} else if(roleService.isBanEmail(banEmail, sendEmailData.sendEmail)) {

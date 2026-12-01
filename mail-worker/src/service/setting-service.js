@@ -10,6 +10,7 @@ import {t} from '../i18n/i18n'
 import verifyRecordService from './verify-record-service';
 import userContext from '../security/user-context';
 import domainUtils from '../utils/domain-uitls';
+import { getWildcardMailDomains, readMailDomains } from '../utils/mail-domains';
 
 const settingService = {
 
@@ -33,22 +34,15 @@ const settingService = {
 			throw new BizError('数据库未初始化 Database not initialized.');
 		}
 
-		let domainList = c.env.domain;
-
-		if (typeof domainList === 'string') {
-			try {
-				domainList = JSON.parse(domainList)
-			} catch (error) {
-				throw new BizError(t('notJsonDomain'));
-			}
-		}
-
 		if (!c.env.domain) {
 			throw new BizError(t('noDomainVariable'));
 		}
 
-		domainList = domainList.map(item => '@' + item);
-		setting.domainList = domainList;
+		try {
+			setting.domainList = readMailDomains(c.env.domain).map(item => '@' + item);
+		} catch {
+			throw new BizError(t('notJsonDomain'));
+		}
 
 		let projectLink = c.env.project_link;
 		if (typeof projectLink === 'string' && projectLink === 'false') {
@@ -200,6 +194,8 @@ const settingService = {
 
 		const settingRow = await this.get(c);
 		const token = await userContext.getToken(c);
+		const showDomains = settingRow.loginDomain !== 1 || Boolean(token);
+		const wildcardDomains = showDomains ? getWildcardMailDomains(c.env) : [];
 
 		return {
 			register: settingRow.register,
@@ -215,7 +211,8 @@ const settingService = {
 			siteKey: settingRow.siteKey,
 			background: settingRow.background,
 			loginOpacity: settingRow.loginOpacity,
-			domainList: settingRow.loginDomain === 1 && !token ? [] : settingRow.domainList,
+			domainList: showDomains ? settingRow.domainList : [],
+			...(wildcardDomains.length ? { wildcardDomains } : {}),
 			regKey: settingRow.regKey,
 			regVerifyOpen: settingRow.regVerifyOpen,
 			addVerifyOpen: settingRow.addVerifyOpen,

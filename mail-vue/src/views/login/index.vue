@@ -17,9 +17,9 @@
         <span class="form-desc" v-if="show === 'login'">{{ $t('loginTitle') }}</span>
         <span class="form-desc" v-else>{{ $t('regTitle') }}</span>
         <div v-show="show === 'login'">
-          <el-input :class="!hideLoginDomain ? 'email-input' : ''" v-model="form.email"
+          <el-input :class="!usesFullEmail(form.email) ? 'email-input' : ''" v-model="form.email"
                     type="text" :placeholder="$t('emailAccount')" autocomplete="off" @keyup.enter="submit">
-            <template #append v-if="!hideLoginDomain">
+            <template #append v-if="!usesFullEmail(form.email)">
               <div @click.stop="openSelect">
                 <el-select
                     v-if="show === 'login'"
@@ -60,9 +60,9 @@
           </el-button>
         </div>
         <div v-show="show !== 'login'">
-          <el-input :class="!hideLoginDomain ? 'email-input' : ''" v-model="registerForm.email" type="text" :placeholder="$t('emailAccount')"
+          <el-input :class="!usesFullEmail(registerForm.email) ? 'email-input' : ''" v-model="registerForm.email" type="text" :placeholder="$t('emailAccount')"
                     autocomplete="off" @keyup.enter="submitRegister">
-            <template #append v-if="!hideLoginDomain">
+            <template #append v-if="!usesFullEmail(registerForm.email)">
               <div @click.stop="openSelect">
                 <el-select
                     v-if="show !== 'login'"
@@ -117,8 +117,8 @@
     </div>
     <el-dialog class="bind-dialog" v-model="showBindForm"  title="注册邮箱" >
       <div class="bind-container">
-        <el-input :class="!hideLoginDomain ? 'email-input' : ''" v-model="bindForm.email" type="text" :placeholder="$t('emailAccount')" autocomplete="off" @keyup.enter="bind">
-          <template #append v-if="!hideLoginDomain">
+        <el-input :class="!usesFullEmail(bindForm.email) ? 'email-input' : ''" v-model="bindForm.email" type="text" :placeholder="$t('emailAccount')" autocomplete="off" @keyup.enter="bind">
+          <template #append v-if="!usesFullEmail(bindForm.email)">
             <div @click.stop="openSelect">
               <el-select
                   ref="mySelect"
@@ -332,8 +332,12 @@ const openSelect = () => {
   mySelect.value.toggleMenu()
 }
 
+function usesFullEmail(email) {
+  return hideLoginDomain.value || Boolean(settingStore.settings.wildcardDomains?.length && email?.includes('@'))
+}
+
 const getFullEmail = (email) => {
-  return hideLoginDomain.value ? email : email + suffix.value
+  return usesFullEmail(email) ? email : email + suffix.value
 }
 
 const getEmailName = (email) => {
