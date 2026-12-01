@@ -9,7 +9,7 @@ export function allEmailDelete(emailIds) {
 }
 
 export function allEmailBatchDelete(params) {
-    return http.delete('/allEmail/batchDelete', {params: params} )
+    return http.post('/allEmail/batchDelete', params, {handleTransportError: true})
 }
 
 export function allEmailLatest(emailId, exclusions) {

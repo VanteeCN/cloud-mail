@@ -21,6 +21,11 @@ app.delete('/allEmail/batchDelete', async (c) => {
 	return c.json(result.ok());
 })
 
+app.post('/allEmail/batchDelete', async (c) => {
+	const page = await emailService.batchDelete(c, await c.req.json(), true);
+	return c.json(result.ok(page));
+})
+
 app.get('/allEmail/latest', async (c) => {
 	const list = await emailService.allEmailLatest(c, c.req.query());
 	return c.json(result.ok(list));

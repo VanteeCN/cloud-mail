@@ -219,8 +219,20 @@ const attService = {
 		await this.removeAttByField(c, 'user_id', userIds);
 	},
 
-	async removeByEmailIds(c, emailIds) {
-		await this.removeAttByField(c, 'email_id', emailIds);
+	async removeUnreferencedFiles(c, keys) {
+		if (!keys.length) return;
+		// A file may be referenced more than once by the same or another message.
+		for (let i = 0; i < keys.length; i += 100) {
+			const { results } = await c.env.db.prepare(`
+				SELECT value AS key FROM json_each(?1)
+				EXCEPT SELECT key FROM attachments WHERE key IN (SELECT value FROM json_each(?1))
+			`).bind(JSON.stringify(keys.slice(i, i + 100))).all();
+			try {
+				await this.batchDelete(c, results.map(row => row.key));
+			} catch (error) {
+				console.error('删除附件文件失败：', error);
+			}
+		}
 	},
 
 	selectByEmailIds(c, emailIds) {

@@ -71,6 +71,8 @@ http.interceptors.response.use((res) => {
     },
     (error) => {
 
+        if (error.config?.handleTransportError) return Promise.reject(error)
+
         if (error.status === 403) {
             location.reload();
             return;

@@ -2,7 +2,7 @@ import orm from '../entity/orm';
 import email from '../entity/email';
 import { emailListColumns, emailBriefColumns, EMAIL_LIST_TEXT_LEN } from '../lib/email-list-columns';
 import { attConst, emailConst, isDel, settingConst } from '../const/entity-const';
-import { and, desc, eq, gt, inArray, notInArray, lt, count, asc, sql, ne, or, like, lte, gte } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, notInArray, lt, count, max, asc, sql, ne, or, lte, gte } from 'drizzle-orm';
 import { star } from '../entity/star';
 import settingService from './setting-service';
 import accountService from './account-service';
@@ -15,7 +15,6 @@ import { parseHTML } from 'linkedom';
 import userService from './user-service';
 import roleService from './role-service';
 import user from '../entity/user';
-import starService from './star-service';
 import dayjs from 'dayjs';
 import kvConst from '../const/kv-const';
 import { t } from '../i18n/i18n'
@@ -29,6 +28,8 @@ import forwardMime from '../utils/forward-mime';
 import verifyUtils from '../utils/verify-utils';
 import { notifyMailWsFromContext } from '../websocket/notify';
 import proxyService from './proxy-service';
+
+const CLEAR_PAGE_SIZE = 500;
 
 const emailService = {
 	async detail(c, params, userId, administrative = false) {
@@ -1262,11 +1263,26 @@ const emailService = {
 	},
 
 	async physicsDelete(c, params) {
-		let { emailIds } = params;
-		emailIds = emailIds.split(',').map(Number);
-		await attService.removeByEmailIds(c, emailIds);
-		await starService.removeByEmailIds(c, emailIds);
-		await orm(c).delete(email).where(inArray(email.emailId, emailIds)).run();
+		const ids = [...new Set(params.emailIds.split(',').map(Number))]
+			.filter(id => Number.isSafeInteger(id) && id > 0);
+		for (let i = 0; i < ids.length; i += CLEAR_PAGE_SIZE) {
+			await this.deleteEmailRows(c, ids.slice(i, i + CLEAR_PAGE_SIZE));
+		}
+	},
+
+	async deleteEmailRows(c, ids) {
+		// One D1 transaction for this fixed set, regardless of how many messages have attachments.
+		const idSet = 'SELECT value FROM json_each(?)';
+		const boundIds = JSON.stringify(ids);
+		const stmt = text => c.env.db.prepare(text).bind(boundIds);
+		const [attachments, , , deleted] = await c.env.db.batch([
+			stmt(`SELECT DISTINCT key FROM attachments WHERE email_id IN (${idSet})`),
+			stmt(`DELETE FROM attachments WHERE email_id IN (${idSet})`),
+			stmt(`DELETE FROM star WHERE email_id IN (${idSet})`),
+			stmt(`DELETE FROM email WHERE email_id IN (${idSet})`),
+		]);
+		await attService.removeUnreferencedFiles(c, attachments.results.map(row => row.key));
+		return deleted.meta.changes;
 	},
 
 	async physicsDeleteUserIds(c, userIds) {
@@ -1500,50 +1516,45 @@ const emailService = {
 		}
 	},
 
-	async batchDelete(c, params) {
-		let { sendName, sendEmail, toEmail, subject, startTime, endTime, type  } = params
-
-		let right = type === 'left' || type === 'include'
-		let left = type === 'include'
-
-		const conditions = []
-
-		if (sendName) {
-			conditions.push(like(email.name,`${left ? '%' : ''}${sendName}${right ? '%' : ''}`))
+	async batchDelete(c, params, paged = false) {
+		const invalid = () => new BizError(t('invalidClearFilters'), 400);
+		if (!params || typeof params !== 'object' || Array.isArray(params)) throw invalid();
+		const { sendName, subject, sendEmail, toEmail, startTime, endTime, type = 'eq' } = params;
+		if (!['eq', 'left', 'include'].includes(type) || Boolean(startTime) !== Boolean(endTime)) throw invalid();
+		const filters = [];
+		for (const [value, column] of [[sendName, email.name], [subject, email.subject], [sendEmail, email.sendEmail], [toEmail, email.toEmail]]) {
+			if (value == null || value === '') continue;
+			if (typeof value !== 'string') throw invalid();
+			if (!value.trim()) continue;
+			const literal = value.replace(/[!%_]/g, '!$&');
+			const pattern = (type === 'include' ? '%' : '') + literal + (type === 'eq' ? '' : '%');
+			filters.push(sql`${column} LIKE ${pattern} ESCAPE '!'`);
 		}
-
-		if (subject) {
-			conditions.push(like(email.subject,`${left ? '%' : ''}${subject}${right ? '%' : ''}`))
-		}
-
-		if (sendEmail) {
-			conditions.push(like(email.sendEmail,`${left ? '%' : ''}${sendEmail}${right ? '%' : ''}`))
-		}
-
-		if (toEmail) {
-			conditions.push(like(email.toEmail,`${left ? '%' : ''}${toEmail}${right ? '%' : ''}`))
-		}
-
 		if (startTime && endTime) {
-			conditions.push(gte(email.createTime,`${startTime}`))
-			conditions.push(lte(email.createTime,`${endTime}`))
+			if (typeof startTime !== 'string' || typeof endTime !== 'string' || endTime < startTime) throw invalid();
+			filters.push(gte(email.createTime, startTime), lte(email.createTime, endTime));
 		}
-
-		if (conditions.length === 0) {
-			return;
+		if (paged && params.preview === true) {
+			if (!filters.length) return { total: 0, nextBeforeId: null };
+			const { total, lastId } = await orm(c).select({ total: count(), lastId: max(email.emailId) })
+				.from(email).where(and(...filters)).get();
+			return { total, nextBeforeId: lastId == null ? null : lastId + 1 };
 		}
+		if (!filters.length) return { deleted: 0, nextBeforeId: null };
 
-		const emailIdsRow = await orm(c).select({emailId: email.emailId}).from(email).where(conditions.length > 1 ? and(...conditions) : conditions[0]).all();
-
-		const emailIds = emailIdsRow.map(row => row.emailId);
-
-		if (emailIds.length === 0){
-			return;
-		}
-
-		await attService.removeByEmailIds(c, emailIds);
-
-		await orm(c).delete(email).where(conditions.length > 1 ? and(...conditions) : conditions[0]).run();
+		// The UI retains the preview boundary across requests, including retries.
+		let beforeId = params.beforeId == null ? null : Number(params.beforeId);
+		if ((paged || beforeId !== null) && (!Number.isSafeInteger(beforeId) || beforeId <= 0)) throw invalid();
+		let deleted = 0;
+		do {
+			const rows = await orm(c).select({ id: email.emailId }).from(email)
+				.where(and(...filters, beforeId === null ? undefined : lt(email.emailId, beforeId)))
+				.orderBy(desc(email.emailId)).limit(CLEAR_PAGE_SIZE + 1).all();
+			const ids = rows.slice(0, CLEAR_PAGE_SIZE).map(row => row.id);
+			if (ids.length) deleted += await this.deleteEmailRows(c, ids);
+			beforeId = rows.length > CLEAR_PAGE_SIZE ? ids.at(-1) : null;
+		} while (!paged && beforeId !== null);
+		return { deleted, nextBeforeId: beforeId };
 	},
 
 	async physicsDeleteByAccountId(c, accountId) {

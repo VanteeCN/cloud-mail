@@ -20,16 +20,19 @@
 
     >
       <template #first>
-        <Icon class="icon" icon="fluent:broom-sparkle-16-regular" width="22" height="22" @click="openBathDelete"/>
+        <button v-perm="'all-email:delete'" class="clear-trigger" :aria-label="t('clearEmail')" :title="t('clearEmail')" @click="openBathDelete">
+          <Icon icon="fluent:broom-sparkle-16-regular" width="22" height="22"/>
+        </button>
       </template>
     </emailScroll>
     <el-dialog v-model="showBathDelete" :title="$t('clearEmail')" width="335"
+               :close-on-click-modal="!clearLoading" :close-on-press-escape="!clearLoading" :show-close="!clearLoading"
                @closed="closedClear">
-      <div class="clear-email">
-        <el-input v-model="clearParams.sendName" :placeholder="$t('sender')" @keyup.enter="batchDelete"/>
-        <el-input v-model="clearParams.subject" :placeholder="$t('subject')" @keyup.enter="batchDelete"/>
-        <el-input v-model="clearParams.sendEmail" :placeholder="$t('sendEmailAddress')" @keyup.enter="batchDelete"/>
-        <el-input v-model="clearParams.toEmail" :placeholder="$t('toEmail')" @keyup.enter="batchDelete"/>
+      <el-form class="clear-email" :disabled="clearLoading" @submit.prevent="batchDelete">
+        <el-input v-model="clearParams.sendName" :placeholder="$t('sender')"/>
+        <el-input v-model="clearParams.subject" :placeholder="$t('subject')"/>
+        <el-input v-model="clearParams.sendEmail" :placeholder="$t('sendEmailAddress')"/>
+        <el-input v-model="clearParams.toEmail" :placeholder="$t('toEmail')"/>
         <el-date-picker popper-class="my-date-picker"
                         v-model="clearTime"
                         type="daterange"
@@ -44,9 +47,11 @@
             <el-option key="left" :label="t('leading')" value="left"/>
             <el-option key="include" :label="t('include')" value="include"/>
           </el-select>
-          <el-button :loading="clearLoading" type="primary" @click="batchDelete">{{ t('clear') }}</el-button>
+          <el-button :loading="clearLoading" type="primary" native-type="submit">{{ t(pendingClear ? 'continueClear' : 'clear') }}</el-button>
         </div>
-      </div>
+        <span v-if="pendingClear" role="status">{{ t('clearedCount', {count: pendingClear.deleted, total: pendingClear.total}) }}</span>
+        <span v-if="clearError" role="alert">{{ clearError }}</span>
+      </el-form>
     </el-dialog>
   </div>
 </template>
@@ -91,6 +96,8 @@ const clearTime = ref('')
 const sysEmailScroll = ref({})
 const showBathDelete = ref(false)
 const clearLoading = ref(false)
+const pendingClear = ref(null)
+const clearError = ref('')
 let pullTimer = null
 
 onActivated(() => {
@@ -126,9 +133,7 @@ const clearParams = reactive({
   subject: '',
   sendEmail: '',
   sendName: '',
-  startTime: '',
   toEmail: '',
-  endTime: '',
   type: 'eq',
 })
 
@@ -136,17 +141,21 @@ function resetClearParams() {
   clearParams.subject = ''
   clearParams.sendEmail = ''
   clearParams.sendName = ''
-  clearParams.startTime = ''
   clearParams.toEmail = ''
-  clearParams.endTime = ''
 }
 
 function closedClear() {
   resetClearParams()
   clearParams.type = 'eq'
-  clearParams.endTime = ''
   clearTime.value = null
+  pendingClear.value = null
+  clearError.value = ''
 }
+
+watch([clearParams, clearTime], () => {
+  pendingClear.value = null
+  clearError.value = ''
+}, {deep: true})
 
 watch(
   () => allEmailStore.searchParams,
@@ -160,42 +169,48 @@ function openBathDelete() {
   showBathDelete.value = true
 }
 
-function batchDelete() {
-
+async function batchDelete() {
   if (clearLoading.value) return
-
-  if (clearTime.value) {
-    clearParams.startTime = toUtc(clearTime.value[0]).format("YYYY-MM-DD HH:mm:ss")
-    clearParams.endTime = toUtc(clearTime.value[1]).add(1, 'day').format("YYYY-MM-DD HH:mm:ss")
-  }
-
-  if (!clearParams.sendEmail && !clearParams.sendName && !clearParams.subject && !clearParams.toEmail && !clearTime.value) {
-    showBathDelete.value = false
-    return
-  }
-
-  ElMessageBox.confirm(
-      t('delAllConfirm'),
-      {
-        confirmButtonText: t('confirm'),
-        cancelButtonText: t('cancel'),
-        type: 'warning',
+  clearLoading.value = true
+  clearError.value = ''
+  try {
+    if (!pendingClear.value) {
+      const filters = {...clearParams}
+      if (clearTime.value?.length === 2) {
+        const [start, end] = clearTime.value
+        const lastSecond = new Date(end)
+        lastSecond.setHours(23, 59, 59, 0)
+        filters.startTime = toUtc(start).format('YYYY-MM-DD HH:mm:ss')
+        filters.endTime = toUtc(lastSecond).format('YYYY-MM-DD HH:mm:ss')
       }
-  ).then(() => {
-    clearLoading.value = true
-
-    allEmailBatchDelete(clearParams).then(() => {
-      ElMessage({
-        message: t('clearSuccess'),
-        type: "success",
-        plain: true
-      })
-      resetClearParams()
-      sysEmailScroll.value.refreshList();
-    }).finally(() => {
-      clearLoading.value = false
-    })
-  })
+      const {total, nextBeforeId} = await allEmailBatchDelete({...filters, preview: true})
+      if (!total) {
+        ElMessage.info(t('noMessagesFound'))
+        return
+      }
+      const confirmed = await ElMessageBox.confirm(t('confirmClearCount', {count: total}), {
+        confirmButtonText: t('confirm'), cancelButtonText: t('cancel'), type: 'warning',
+      }).then(() => true, () => false)
+      if (!confirmed) return
+      pendingClear.value = {filters, total, deleted: 0, nextBeforeId}
+    }
+    const progress = pendingClear.value
+    while (progress.nextBeforeId !== null) {
+      const page = await allEmailBatchDelete({...progress.filters, beforeId: progress.nextBeforeId})
+      progress.deleted += page.deleted
+      progress.nextBeforeId = page.nextBeforeId
+    }
+    ElMessage.success(t('clearSuccess'))
+    showBathDelete.value = false
+  } catch (error) {
+    const status = error?.response?.status
+    const ray = error?.response?.headers?.['cf-ray']
+    clearError.value = typeof error?.code === 'number' && error.message ? error.message : t('clearRetry')
+    if (status) clearError.value += ` (HTTP ${status}${ray ? ', Ray ID ' + ray : ''})`
+  } finally {
+    if (pendingClear.value) sysEmailScroll.value?.refreshList?.()
+    clearLoading.value = false
+  }
 }
 
 function rightSearch(type, value) {
@@ -350,7 +365,14 @@ async function pullLatest() {
   width: 303px;
 }
 
-.icon {
+.clear-trigger {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
   cursor: pointer;
 }
 </style>
