@@ -50,7 +50,7 @@ new_sqlite_classes = ["MailHub"]
 #analysis_cache = false			#是否开启分析数据缓存
 #orm_log = false			#是否sql日志
 #domain = []				#邮件域名可可配置多个 示例: ["example1.com","example2.com"]
-wildcard_domains = ["*.tmp.giaoai.com"] # 通配 MX 与主域使用同一组 Cloudflare Email Routing 邮件服务器
+# wildcard_domains 在 Cloudflare 面板中维护为 JSON 数组，keep_vars 会在发布时保留完整列表。
 #admin = ""					#管理员的邮箱	示例: admin@example.com
 #password = ""				#仅在初始化且管理员不存在时使用，生产实例由控制台管理
 #jwt_secret = ""			#jwt令牌的密钥,随便填一串字符串

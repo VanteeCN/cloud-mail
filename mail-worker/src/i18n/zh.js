@@ -1,5 +1,7 @@
 const zh = {
 	invalidClearFilters: '邮件清除条件无效',
+	emptyCleanupRule: '请至少填写一个邮件清理条件。',
+	cleanupRuleChanged: '规则已变更，请重新打开查看最新设置。',
 	IncorrectPwd: '密码输入错误',
 	addAccountDisabled: '添加邮箱功能已关闭',
 	regDisabled: '注册功能已关闭',

@@ -1,5 +1,6 @@
 import app from '../hono/hono';
 import emailService from '../service/email-service';
+import mailCleanupRules from '../service/mail-cleanup-rule-service';
 import result from '../model/result';
 
 app.get('/allEmail/detail', async (c) => {
@@ -30,3 +31,18 @@ app.get('/allEmail/latest', async (c) => {
 	const list = await emailService.allEmailLatest(c, c.req.query());
 	return c.json(result.ok(list));
 })
+
+app.get('/allEmail/cleanupRules', async c => c.json(result.ok(await mailCleanupRules.list(c))));
+
+app.post('/allEmail/cleanupRules/preview', async c =>
+	c.json(result.ok(await mailCleanupRules.preview(c, await c.req.json()))));
+
+app.put('/allEmail/cleanupRules/:id', async c => {
+	await mailCleanupRules.save(c, c.req.param('id'), await c.req.json());
+	return c.json(result.ok());
+});
+
+app.delete('/allEmail/cleanupRules/:id', async c => {
+	await mailCleanupRules.remove(c, c.req.param('id'), Number(c.req.query('revision')));
+	return c.json(result.ok());
+});

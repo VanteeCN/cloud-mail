@@ -52,13 +52,18 @@
         <span v-if="pendingClear" role="status">{{ t('clearedCount', {count: pendingClear.deleted, total: pendingClear.total}) }}</span>
         <span v-if="clearError" role="alert">{{ clearError }}</span>
       </el-form>
+      <template #footer>
+        <el-button link type="primary" :disabled="clearLoading" @click="showCleanupRules = true">{{ t('scheduledCleanup') }}</el-button>
+      </template>
     </el-dialog>
+    <cleanup-rules v-model="showCleanupRules"/>
   </div>
 </template>
 
 <script setup>
 import {starAdd, starCancel} from "@/request/star.js";
 import emailScroll from "@/components/email-scroll/index.vue"
+import CleanupRules from "./cleanup-rules.vue"
 import {computed, defineOptions, reactive, ref, watch, onActivated, onDeactivated} from "vue";
 import {useAllEmailStore} from "@/store/all-email.js";
 import {useEmailStore} from "@/store/email.js";
@@ -95,6 +100,7 @@ const settingStore = useSettingStore();
 const clearTime = ref('')
 const sysEmailScroll = ref({})
 const showBathDelete = ref(false)
+const showCleanupRules = ref(false)
 const clearLoading = ref(false)
 const pendingClear = ref(null)
 const clearError = ref('')

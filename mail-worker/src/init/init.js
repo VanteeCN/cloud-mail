@@ -1,5 +1,6 @@
 import settingService from '../service/setting-service';
 import userService from '../service/user-service';
+import mailCleanupSchema from '../../../doc/migrations/scheduled-mail-cleanup.sql';
 
 const dbInit = {
 	async init(c) {
@@ -24,6 +25,7 @@ const dbInit = {
 		await this.v3_4DB(c);
 		await this.v3_5DB(c);
 		await this.v3_6DB(c);
+		await c.env.db.prepare(mailCleanupSchema).run();
 		await userService.initAdmin(c);
 		await settingService.refresh(c);
 		return c.text('success');

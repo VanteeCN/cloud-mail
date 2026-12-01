@@ -23,6 +23,17 @@ describe('mail domain configuration', () => {
 		expect(isWildcardMailAddress(env, 'code@existing.tmp.example.test')).toBe(false);
 	});
 
+	it('uses every suffix in a multi-zone Cloudflare JSON variable', () => {
+		const settings = { ...env, wildcard_domains: '["*.tmp.example.test","*.letters.example.net"]' };
+		for (const domain of ['tmp.example.test', 'letters.example.net']) {
+			expect(isWildcardMailAddress(settings, 'code@abc.' + domain)).toBe(true);
+			const address = resolveMailboxAddress(settings, { name: 'code', domain, enableRandomSubdomain: true });
+			expect(isWildcardMailAddress(settings, address)).toBe(true);
+			expect(address.endsWith('.' + domain)).toBe(true);
+		}
+		expect(isWildcardMailAddress(settings, 'code@a.b.letters.example.net')).toBe(false);
+	});
+
 	it('enables only explicitly configured patterns for native mail', () => {
 		const address = 'code@a81.tmp.example.test';
 		for (const setting of [undefined, 'not json', [], ['*.test'], ['*.*.example.test'], 'example.test']) {

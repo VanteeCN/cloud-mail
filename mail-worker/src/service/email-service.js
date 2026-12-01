@@ -29,7 +29,7 @@ import verifyUtils from '../utils/verify-utils';
 import { notifyMailWsFromContext } from '../websocket/notify';
 import proxyService from './proxy-service';
 
-const CLEAR_PAGE_SIZE = 500;
+import { CLEAR_PAGE_SIZE, clearTextFilters, mailDeletionStatements } from '../lib/mail-cleanup';
 
 const emailService = {
 	async detail(c, params, userId, administrative = false) {
@@ -1271,16 +1271,8 @@ const emailService = {
 	},
 
 	async deleteEmailRows(c, ids) {
-		// One D1 transaction for this fixed set, regardless of how many messages have attachments.
-		const idSet = 'SELECT value FROM json_each(?)';
-		const boundIds = JSON.stringify(ids);
-		const stmt = text => c.env.db.prepare(text).bind(boundIds);
-		const [attachments, , , deleted] = await c.env.db.batch([
-			stmt(`SELECT DISTINCT key FROM attachments WHERE email_id IN (${idSet})`),
-			stmt(`DELETE FROM attachments WHERE email_id IN (${idSet})`),
-			stmt(`DELETE FROM star WHERE email_id IN (${idSet})`),
-			stmt(`DELETE FROM email WHERE email_id IN (${idSet})`),
-		]);
+		const statements = mailDeletionStatements(c.env.db, 'SELECT value FROM json_each(?)', JSON.stringify(ids));
+		const [attachments, , , deleted] = await c.env.db.batch(statements);
 		await attService.removeUnreferencedFiles(c, attachments.results.map(row => row.key));
 		return deleted.meta.changes;
 	},
@@ -1519,17 +1511,9 @@ const emailService = {
 	async batchDelete(c, params, paged = false) {
 		const invalid = () => new BizError(t('invalidClearFilters'), 400);
 		if (!params || typeof params !== 'object' || Array.isArray(params)) throw invalid();
-		const { sendName, subject, sendEmail, toEmail, startTime, endTime, type = 'eq' } = params;
-		if (!['eq', 'left', 'include'].includes(type) || Boolean(startTime) !== Boolean(endTime)) throw invalid();
-		const filters = [];
-		for (const [value, column] of [[sendName, email.name], [subject, email.subject], [sendEmail, email.sendEmail], [toEmail, email.toEmail]]) {
-			if (value == null || value === '') continue;
-			if (typeof value !== 'string') throw invalid();
-			if (!value.trim()) continue;
-			const literal = value.replace(/[!%_]/g, '!$&');
-			const pattern = (type === 'include' ? '%' : '') + literal + (type === 'eq' ? '' : '%');
-			filters.push(sql`${column} LIKE ${pattern} ESCAPE '!'`);
-		}
+		const { startTime, endTime } = params;
+		if (Boolean(startTime) !== Boolean(endTime)) throw invalid();
+		const filters = clearTextFilters(params);
 		if (startTime && endTime) {
 			if (typeof startTime !== 'string' || typeof endTime !== 'string' || endTime < startTime) throw invalid();
 			filters.push(gte(email.createTime, startTime), lte(email.createTime, endTime));

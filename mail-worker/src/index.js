@@ -3,6 +3,7 @@ import { email } from './email/email';
 import userService from './service/user-service';
 import verifyRecordService from './service/verify-record-service';
 import emailService from './service/email-service';
+import mailCleanupRules from './service/mail-cleanup-rule-service';
 import r2Service from './service/r2-service';
 import oauthService from './service/oauth-service';
 import analysisService from './service/analysis-service';
@@ -56,5 +57,9 @@ export default {
 		await emailService.autoClean({ env })
 		await analysisService.refreshEchartsCache({ env })
 		await oauthService.clearNoBindOathUser({ env })
+		if (c.cron === '0 * * * *') {
+			const remaining = await mailCleanupRules.runDue({ env }, c.scheduledTime);
+			if (remaining && env.ws) await env.ws.getByName('scheduled-mail-cleanup').continueCleanup(c.scheduledTime);
+		}
 	},
 };

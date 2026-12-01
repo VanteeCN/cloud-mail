@@ -1,8 +1,25 @@
 import { DurableObject } from 'cloudflare:workers';
+import mailCleanupRules from '../service/mail-cleanup-rule-service';
 
 // 每个用户一个实例（按 userId 命名），全部邮件共用 ALL_EMAIL_HUB。
 // 使用 Hibernation WebSocket：空闲可休眠，连接仍保持。
 export class MailHub extends DurableObject {
+
+	// The hourly cron uses a separate named instance for overflow. Mailbox hubs never set alarms.
+	async continueCleanup(tick) {
+		const storage = this.ctx.storage;
+		const previous = await storage.get('cleanupTick');
+		await storage.put('cleanupTick', Math.max(tick, previous ?? 0));
+		if (await storage.getAlarm() === null) await storage.setAlarm(Date.now() + 5000);
+	}
+
+	async alarm() {
+		const storage = this.ctx.storage;
+		const tick = await storage.get('cleanupTick');
+		if (tick && await mailCleanupRules.runDue({ env: this.env }, tick)) {
+			await storage.setAlarm(Date.now() + 5000);
+		}
+	}
 
 	// 接受浏览器的 WebSocket 升级，接入当前 hub。
 	async fetch(request) {

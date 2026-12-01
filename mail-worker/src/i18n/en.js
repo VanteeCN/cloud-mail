@@ -1,5 +1,7 @@
 const en = {
 	invalidClearFilters: 'Invalid mail cleanup filters',
+	emptyCleanupRule: 'Enter at least one mail condition.',
+	cleanupRuleChanged: 'The rule changed. Reopen it to see the latest settings.',
 	IncorrectPwd: 'Incorrect password',
 	addAccountDisabled: 'Add Email Address feature is disabled',
 	regDisabled: 'Sign up is disabled',
