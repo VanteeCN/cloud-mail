@@ -30,7 +30,7 @@
 
 本 fork 的维护说明：[安全更新与回滚](doc/安全更新与回滚.md)。
 
-通过 API 创建通配子域邮箱：[Cloudflare DNS 和收件服务配置](doc/通配子域名收信.md)。
+通过 API 创建指定或随机子域名的邮箱，详见 [Cloudflare Email Routing 与通配 MX 配置](doc/通配子域名收信.md)。
 
 ## 项目简介
 

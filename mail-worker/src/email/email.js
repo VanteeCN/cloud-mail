@@ -13,13 +13,9 @@ import telegramService from '../service/telegram-service';
 import aiService from '../service/ai-service';
 import webhookService from '../service/webhook-service';
 import { notifyMailWs } from '../websocket/notify';
-import { saveWildcardDelivery } from './wildcard-delivery';
+import { matchMailDomain } from '../utils/mail-domains';
 
-export function email(message, env, ctx) {
-	return processInboundEmail(message, env, ctx);
-}
-
-export async function processInboundEmail(message, env, ctx, deliveryId) {
+export async function email(message, env, ctx) {
 
 	try {
 
@@ -46,16 +42,18 @@ export async function processInboundEmail(message, env, ctx, deliveryId) {
 		} = await settingService.query({ env });
 
 		if (receive === settingConst.receive.CLOSE) {
-			message.setReject('Service suspended');
-			return;
+			return message.setReject('Service suspended');
 		}
 
-		const wildcard = deliveryId !== undefined;
+		const domainMatch = matchMailDomain(env, message.to);
+		if (domainMatch === 'invalid-wildcard') {
+			return message.setReject('Recipient not found');
+		}
+		const wildcard = domainMatch === 'wildcard';
 		const email = await PostalMime.parse(message.raw);
 		const fromAddress = email.from?.address || '';
-		if ((wildcard && !fromAddress) || checkBlock(blackSubject, blackContent, blackFrom, email)) {
-			message.setReject('Message rejected');
-			return;
+		if (checkBlock(blackSubject, blackContent, blackFrom, email)) {
+			return message.setReject('Message rejected');
 		}
 
 		let account = await accountService.selectByEmailIncludeDel({ env: env }, message.to);
@@ -69,33 +67,28 @@ export async function processInboundEmail(message, env, ctx, deliveryId) {
 
 		if ((!account && noRecipient === settingConst.noRecipient.CLOSE)
 			|| (wildcard && account?.isDel !== isDel.NORMAL)) {
-			message.setReject('Recipient not found');
-			return;
+			return message.setReject('Recipient not found');
 		}
 
 		const userRow = account ? await userService.selectByIdIncludeDel({ env }, account.userId) : null;
 		if (wildcard && (userRow?.isDel !== isDel.NORMAL || userRow.status !== userConst.status.NORMAL)) {
-			message.setReject('Recipient not found');
-			return;
+			return message.setReject('Recipient not found');
 		}
 
 		if (account && userRow.email !== env.admin) {
 
 			const role = await roleService.selectByUserId({ env }, account.userId);
 			if (wildcard && !role) {
-				message.setReject('Recipient not found');
-				return;
+				return message.setReject('Recipient not found');
 			}
 			const { banEmail, availDomain } = role;
 
 			if (!roleService.hasAvailDomainPerm(availDomain, message.to, env)) {
-				message.setReject('The recipient is not authorized to use this domain.');
-				return;
+				return message.setReject('The recipient is not authorized to use this domain.');
 			}
 
 			if(roleService.isBanEmail(banEmail, fromAddress)) {
-				message.setReject('The recipient is disabled from receiving emails.');
-				return;
+				return message.setReject('The recipient is disabled from receiving emails.');
 			}
 
 		}
@@ -126,8 +119,8 @@ export async function processInboundEmail(message, env, ctx, deliveryId) {
 			messageId: email.messageId,
 			userId: account ? account.userId : 0,
 			accountId: account ? account.accountId : 0,
-			isDel: wildcard ? isDel.NORMAL : isDel.DELETE,
-			status: wildcard ? emailConst.status.RECEIVE : emailConst.status.SAVING
+			isDel: isDel.DELETE,
+			status: emailConst.status.SAVING
 		};
 
 		const attachments = [];
@@ -143,30 +136,23 @@ export async function processInboundEmail(message, env, ctx, deliveryId) {
 			}
 		}
 
-		let emailRow;
-		if (wildcard) {
-			params.content = emailService.imgReplace(params.content, cidAttachments, r2Domain);
-			emailRow = await saveWildcardDelivery({ env }, deliveryId, params, attachments);
-			if (!emailRow) return;
-		} else {
-			emailRow = await emailService.receive({ env }, params, cidAttachments, r2Domain);
+		let emailRow = await emailService.receive({ env }, params, cidAttachments, r2Domain);
 
-			for (const attachment of attachments) {
-				attachment.emailId = emailRow.emailId;
-				attachment.userId = emailRow.userId;
-				attachment.accountId = emailRow.accountId;
-			}
-
-			try {
-				if (attachments.length > 0) {
-					await attService.addAtt({ env }, attachments);
-				}
-			} catch (e) {
-				console.error(e);
-			}
-
-			emailRow = await emailService.completeReceive({ env }, account ? emailConst.status.RECEIVE : emailConst.status.NOONE, emailRow.emailId);
+		for (const attachment of attachments) {
+			attachment.emailId = emailRow.emailId;
+			attachment.userId = emailRow.userId;
+			attachment.accountId = emailRow.accountId;
 		}
+
+		try {
+			if (attachments.length > 0) {
+				await attService.addAtt({ env }, attachments);
+			}
+		} catch (e) {
+			console.error(e);
+		}
+
+		emailRow = await emailService.completeReceive({ env }, account ? emailConst.status.RECEIVE : emailConst.status.NOONE, emailRow.emailId);
 
 		// 有账号才推个人收件箱；无人收件（无 account / userId=0）只推全部邮件。
 		notifyMailWs(env, ctx, emailRow);
@@ -188,7 +174,7 @@ export async function processInboundEmail(message, env, ctx, deliveryId) {
 		}
 
 		//转发到其他邮箱
-		if (typeof message.forward === 'function' && forwardStatus === settingConst.forwardStatus.OPEN && forwardEmail) {
+		if (forwardStatus === settingConst.forwardStatus.OPEN && forwardEmail) {
 
 			const emails = forwardEmail.split(',');
 
@@ -210,7 +196,7 @@ export async function processInboundEmail(message, env, ctx, deliveryId) {
 		}
 
 	} catch (e) {
-		if (deliveryId === undefined) console.error('邮件接收异常: ', e);
+		console.error('邮件接收异常: ', e);
 		throw e
 	}
 }

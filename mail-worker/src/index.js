@@ -1,6 +1,5 @@
 import app from './hono/webs';
 import { email } from './email/email';
-import { handleWildcardInbound } from './email/wildcard-inbound';
 import userService from './service/user-service';
 import verifyRecordService from './service/verify-record-service';
 import emailService from './service/email-service';
@@ -23,10 +22,6 @@ export default {
 		// 邮件图片代理：校验链接签名后，由 Worker 代拉外链图。
 		if (url.pathname === '/proxy') {
 			return proxyService.fetchImage(env, url.searchParams);
-		}
-
-		if (url.pathname === '/api/inbound/wildcard') {
-			return handleWildcardInbound(req, env, ctx);
 		}
 
 		if (url.pathname.startsWith('/api/')) {

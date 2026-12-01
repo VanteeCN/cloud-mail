@@ -1,7 +1,7 @@
 import BizError from '../error/biz-error';
 import verifyUtils from '../utils/verify-utils';
 import emailUtils from '../utils/email-utils';
-import { isMailAddressOnSite } from '../utils/mail-domains';
+import { isMailAddressOnSite, resolveMailboxAddress } from '../utils/mail-domains';
 import userService from './user-service';
 import emailService from './email-service';
 import orm from '../entity/orm';
@@ -20,14 +20,12 @@ const accountService = {
 
 		const { addEmailVerify , addEmail, manyEmail, addVerifyCount, minEmailPrefix, emailPrefixFilter } = await settingService.query(c);
 
-		let { email, token } = params;
-
-
 		if (!(addEmail === settingConst.addEmail.OPEN && manyEmail === settingConst.manyEmail.OPEN)) {
 			throw new BizError(t('addAccountDisabled'));
 		}
 
-
+		const { token } = params;
+		const email = resolveMailboxAddress(c.env, params);
 		if (!email) {
 			throw new BizError(t('emptyEmail'));
 		}

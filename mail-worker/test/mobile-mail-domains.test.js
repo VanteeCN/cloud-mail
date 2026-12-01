@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { isMailAddressOnSite, isWildcardMailAddress } from '../src/utils/mail-domains';
+import { isMailAddressOnSite, isWildcardMailAddress, matchMailDomain, resolveMailboxAddress } from '../src/utils/mail-domains';
 
 const env = {
 	domain: '["example.test","existing.tmp.example.test"]',
 	wildcard_domains: ['*.tmp.example.test'],
-	WILDCARD_INBOUND_TOKEN: 'isolated-test-token-for-wildcard-mail',
 };
 
 describe('mail domain configuration', () => {
@@ -24,9 +23,42 @@ describe('mail domain configuration', () => {
 		expect(isWildcardMailAddress(env, 'code@existing.tmp.example.test')).toBe(false);
 	});
 
-	it('requires an inbound secret and a valid wildcard configuration', () => {
-		expect(isMailAddressOnSite({ ...env, WILDCARD_INBOUND_TOKEN: '' }, 'code@a81.tmp.example.test')).toBe(false);
-		expect(isMailAddressOnSite({ ...env, wildcard_domains: 'not json' }, 'code@a81.tmp.example.test')).toBe(false);
-		expect(isMailAddressOnSite({ ...env, wildcard_domains: '["*.tmp.example.test"]' }, 'code@a81.tmp.example.test')).toBe(true);
+	it('enables only explicitly configured patterns for native mail', () => {
+		const address = 'code@a81.tmp.example.test';
+		for (const setting of [undefined, 'not json', [], ['*.test'], ['*.*.example.test'], 'example.test']) {
+			expect(isMailAddressOnSite({ ...env, wildcard_domains: setting }, address)).toBe(false);
+		}
+		expect(isMailAddressOnSite({ ...env, wildcard_domains: '["*.tmp.example.test"]' }, address)).toBe(true);
+	});
+
+	it('distinguishes out-of-scope DNS deliveries from established mail routes', () => {
+		expect(matchMailDomain(env, 'code@x.y.tmp.example.test')).toBe('invalid-wildcard');
+		expect(matchMailDomain(env, 'code@-invalid.tmp.example.test')).toBe('invalid-wildcard');
+		expect(matchMailDomain(env, 'code@existing.tmp.example.test')).toBe('exact');
+		expect(matchMailDomain(env, 'code@somewhere.test')).toBeNull();
+		const overlapping = { ...env, wildcard_domains: ['*.example.test', '*.tmp.example.test'] };
+		expect(matchMailDomain(overlapping, 'code@a.tmp.example.test')).toBe('wildcard');
+	});
+
+	it('can generate a random child of an allowed base for either API input format', () => {
+		const input = { name: 'code', domain: 'Tmp.Example.Test', enableRandomSubdomain: true };
+		const first = resolveMailboxAddress(env, input);
+		const second = resolveMailboxAddress(env, { email: 'code@tmp.example.test', enableRandomSubdomain: true });
+		for (const address of [first, second]) {
+			expect(address).toMatch(/^code@[a-z0-9]+\.tmp\.example\.test$/);
+			expect(isWildcardMailAddress(env, address)).toBe(true);
+		}
+		expect(first).not.toBe(second);
+		for (const domain of ['example.test', 'extra.tmp.example.test', 'elsewhere.test']) {
+			expect(() => resolveMailboxAddress(env, { ...input, domain })).toThrow();
+		}
+		expect(() => resolveMailboxAddress(env, { ...input, name: undefined })).toThrow();
+		expect(() => resolveMailboxAddress(env, { ...input, name: 'x'.repeat(65) })).toThrow();
+	});
+
+	it('preserves caller-supplied addresses unless random generation is requested', () => {
+		const email = 'code@myteam.tmp.example.test';
+		expect(resolveMailboxAddress(env, { email })).toBe(email);
+		expect(resolveMailboxAddress(env, { email, enableRandomSubdomain: false })).toBe(email);
 	});
 });

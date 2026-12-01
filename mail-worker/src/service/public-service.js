@@ -5,7 +5,7 @@ import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import saltHashUtils from '../utils/crypto-utils';
 import cryptoUtils from '../utils/crypto-utils';
 import emailUtils from '../utils/email-utils';
-import { isMailAddressOnSite } from '../utils/mail-domains';
+import { isMailAddressOnSite, resolveMailboxAddress } from '../utils/mail-domains';
 import roleService from './role-service';
 import verifyUtils from '../utils/verify-utils';
 import { t } from '../i18n/i18n';
@@ -104,6 +104,7 @@ const publicService = {
 		if (list.length === 0) return;
 
 		for (const emailRow of list) {
+			emailRow.email = resolveMailboxAddress(c.env, emailRow);
 			if (!verifyUtils.isEmail(emailRow.email)) {
 				throw new BizError(t('notEmail'));
 			}
@@ -158,7 +159,9 @@ const publicService = {
 				throw e
 			}
 		}
-
+		if (list.some(row => row.enableRandomSubdomain === true)) {
+			return { list: list.map(({ email }) => ({ email })) };
+		}
 	},
 
 	async genToken(c, params) {
