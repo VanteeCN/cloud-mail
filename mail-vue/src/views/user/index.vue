@@ -441,6 +441,10 @@ const users = ref([])
 const tableRef = ref({})
 const userDetails = ref({})
 const total = ref(0)
+const USER_TOTAL_TTL_MS = 60 * 1000
+let userTotalFilter = ''
+let userTotalFetchedAt = 0
+let latestUserListRequest = 0
 const first = ref(true)
 const scrollbarRef = ref(null)
 const accountLoading = ref(false)
@@ -1013,34 +1017,51 @@ function changeTimeSort() {
 }
 
 function numChange(num) {
+  if (params.num === num) return
   params.num = num
-  getUserList(false)
+  getUserList(false, true)
 }
 
 function sizeChange(size) {
+  if (params.size === size) return
   params.size = size
-  getUserList(false)
+  params.num = 1
+  getUserList(false, true)
 }
 
-function getUserList(loading = true) {
-
+async function getUserList(loading = true, reuseTotal = false) {
+  const request = ++latestUserListRequest
   tableLoading.value = loading
   const newParams = {...params}
+  const filter = JSON.stringify([newParams.email, newParams.status])
+  if (reuseTotal && userTotalFilter === filter && Date.now() - userTotalFetchedAt < USER_TOTAL_TTL_MS) {
+    newParams.includeTotal = 0
+  } else {
+    userTotalFetchedAt = 0
+  }
 
   if (newParams.status === -2) {
     delete newParams.status
     newParams.isDel = 1
   }
-  userList(newParams).then(data => {
+  try {
+    const data = await userList(newParams)
+    if (request !== latestUserListRequest) return
     users.value = data.list.map(item => ({...item, checkedClass: ''}))
-    total.value = data.total
-    scrollbarRef.value?.setScrollTop(0);
-  }).finally(() => {
-    tableLoading.value = false
-    setTimeout(() => {
-      first.value = false
-    }, 200)
-  })
+    if (data.total !== undefined) {
+      total.value = data.total
+      userTotalFilter = filter
+      userTotalFetchedAt = Date.now()
+    }
+    scrollbarRef.value?.setScrollTop(0)
+  } finally {
+    if (request === latestUserListRequest) {
+      tableLoading.value = false
+      setTimeout(() => {
+        first.value = false
+      }, 200)
+    }
+  }
 }
 
 window.onresize = () => {

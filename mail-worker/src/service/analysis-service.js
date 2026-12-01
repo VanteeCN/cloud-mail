@@ -6,44 +6,38 @@ import { emailConst } from '../const/entity-const';
 import kvConst from '../const/kv-const';
 import dayjs from 'dayjs';
 import { toUtc } from '../utils/date-uitil';
+
+const ANALYSIS_CACHE_TTL_SECONDS = 30 * 60;
+
 const analysisService = {
 
 	async echarts(c, params) {
-		if (!this.analysisCacheEnabled(c)) {
-			return await this.queryEcharts(c, params);
-		}
-
-		const cacheKey = this.echartsCacheKey(params);
-		const cache = await c.env.kv.get(cacheKey, { type: 'json' });
-
-		if (cache) {
-			return cache;
-		}
-
-		return await this.refreshEchartsCacheByKey(c, cacheKey);
+		const timeZone = params.timeZone || 'UTC';
+		const [charts, daySendTotal] = await Promise.all([
+			this.getEchartsStats(c, timeZone),
+			c.env.kv.get(kvConst.SEND_DAY_COUNT + dayjs().format('YYYY-MM-DD')),
+		]);
+		return { ...charts, daySendTotal: Number(daySendTotal || 0) };
 	},
 
-	async refreshEchartsCacheByKey(c, cacheKey) {
-		const params = this.echartsParamsByCacheKey(cacheKey);
-		const data = await this.queryEcharts(c, params);
-		await c.env.kv.put(cacheKey, JSON.stringify(data));
-		return data;
-	},
-
-	async refreshEchartsCache(c) {
-		if (!this.analysisCacheEnabled(c)) {
-			return;
+	async getEchartsStats(c, timeZone) {
+		if (c.env.analysis_cache === false || c.env.analysis_cache === 'false') {
+			return this.queryEcharts(c, timeZone);
 		}
 
-		const { keys } = await c.env.kv.list({ prefix: kvConst.ANALYSIS_ECHARTS });
+		const localDay = toUtc().tz(timeZone).format('YYYY-MM-DD');
+		const cacheKey = `${kvConst.ANALYSIS_ECHARTS}${encodeURIComponent(timeZone)}:${localDay}`;
+		const cached = await c.env.kv.get(cacheKey, { type: 'json' }).catch(() => null);
+		if (cached) return cached;
 
-		await Promise.all(keys.map(key => this.refreshEchartsCacheByKey(c, key.name)));
+		const charts = await this.queryEcharts(c, timeZone);
+		await c.env.kv.put(cacheKey, JSON.stringify(charts), {
+			expirationTtl: ANALYSIS_CACHE_TTL_SECONDS,
+		}).catch(error => console.warn('Could not cache analysis stats', error));
+		return charts;
 	},
 
-	async queryEcharts(c, params) {
-
-		const { timeZone } = params;
-
+	async queryEcharts(c, timeZone) {
 		let utcDate = toUtc().startOf('day');
 
 		let localDate = utcDate.tz(timeZone);
@@ -61,8 +55,7 @@ const analysisService = {
 			nameRatio,
 			userDayCountRaw,
 			receiveDayCountRaw,
-			sendDayCountRaw,
-			daySendTotalRaw
+			sendDayCountRaw
 		] = await Promise.all([
 			analysisDao.numberCount(c),
 
@@ -78,16 +71,12 @@ const analysisService = {
 			analysisDao.userDayCount(c, diffHours),
 			analysisDao.receiveDayCount(c, diffHours),
 			analysisDao.sendDayCount(c, diffHours),
-
-			c.env.kv.get(kvConst.SEND_DAY_COUNT + dayjs().format('YYYY-MM-DD')),
 		]);
 
 
 		const userDayCount = this.filterEmptyDay(userDayCountRaw, timeZone);
 		const receiveDayCount = this.filterEmptyDay(receiveDayCountRaw, timeZone);
 		const sendDayCount = this.filterEmptyDay(sendDayCountRaw, timeZone);
-
-		const daySendTotal = daySendTotalRaw || 0;
 
 		return {
 			numberCount,
@@ -98,8 +87,7 @@ const analysisService = {
 			emailDayCount: {
 				receiveDayCount,
 				sendDayCount
-			},
-			daySendTotal: Number(daySendTotal)
+			}
 		};
 	},
 
@@ -115,20 +103,6 @@ const analysisService = {
 			return {date: day,total}
 		})
 
-	},
-
-	echartsCacheKey(params = {}) {
-		return kvConst.ANALYSIS_ECHARTS + encodeURIComponent(params.timeZone || 'UTC');
-	},
-
-	echartsParamsByCacheKey(cacheKey) {
-		return {
-			timeZone: decodeURIComponent(cacheKey.replace(kvConst.ANALYSIS_ECHARTS, ''))
-		};
-	},
-
-	analysisCacheEnabled(c) {
-		return c.env.analysis_cache === true || c.env.analysis_cache === 'true';
 	}
 }
 

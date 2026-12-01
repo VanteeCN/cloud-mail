@@ -245,6 +245,7 @@ function getEmailList(emailId, size) {
     emailId,
     size,
     full,
+    includeTotal: full ? 0 : undefined,
     timeSort: params.timeSort,
     type: search.status || 'all',
     text: search.text,

@@ -210,10 +210,13 @@ const userService = {
 
 		const list = await query.limit(size).offset(num);
 
-		const { total } = await orm(c)
-			.select({ total: count() })
-			.from(user)
-			.where(and(...conditions)).get();
+		let total;
+		if (params.includeTotal !== '0' || (num > 0 && list.length === 0)) {
+			({ total } = await orm(c)
+				.select({ total: count() })
+				.from(user)
+				.where(and(...conditions)).get());
+		}
 		const userIds = list.map(user => user.userId);
 
 		const types = [...new Set(list.map(user => user.type))];

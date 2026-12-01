@@ -6,7 +6,6 @@ import emailService from './service/email-service';
 import mailCleanupRules from './service/mail-cleanup-rule-service';
 import r2Service from './service/r2-service';
 import oauthService from './service/oauth-service';
-import analysisService from './service/analysis-service';
 import { handleWsUpgrade } from './websocket/connect';
 import proxyService from './service/proxy-service';
 export { MailHub } from './websocket/hub'; // Durable Object 必须从 Worker 入口导出
@@ -46,8 +45,8 @@ export default {
 	},
 	email: email,
 	async scheduled(c, env, ctx) {
+		// Existing deployments may still have the old analysis-only schedule.
 		if (c.cron === '*/30 * * * *') {
-			await analysisService.refreshEchartsCache({ env })
 			return;
 		}
 
@@ -55,7 +54,6 @@ export default {
 		await userService.resetDaySendCount({ env })
 		await emailService.completeReceiveAll({ env })
 		await emailService.autoClean({ env })
-		await analysisService.refreshEchartsCache({ env })
 		await oauthService.clearNoBindOathUser({ env })
 		if (c.cron === '0 * * * *') {
 			const remaining = await mailCleanupRules.runDue({ env }, c.scheduledTime);

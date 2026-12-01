@@ -1345,14 +1345,13 @@ const emailService = {
 			.leftJoin(user, eq(email.userId, user.userId))
 			.where(and(countWhere, emailId ? cursor : undefined));
 
-		// count 不搜用户时无需 join user
-		const queryCount = userEmail || searchUser
-			? orm(c).select({ total: count() })
-				.from(email)
-				.leftJoin(user, eq(email.userId, user.userId))
-			: orm(c).select({ total: count() })
-				.from(email);
-		queryCount.where(countWhere);
+		let totalQuery;
+		if (params.includeTotal !== '0') {
+			const queryCount = userEmail || searchUser
+				? orm(c).select({ total: count() }).from(email).leftJoin(user, eq(email.userId, user.userId))
+				: orm(c).select({ total: count() }).from(email);
+			totalQuery = queryCount.where(countWhere).get();
+		}
 
 		if (timeSort) {
 			query.orderBy(asc(email.emailId));
@@ -1361,7 +1360,6 @@ const emailService = {
 		}
 
 		const listQuery = query.limit(size).all();
-		const totalQuery = queryCount.get();
 		const latestEmailQuery = orm(c).select({
 			emailId: email.emailId,
 			accountId: email.accountId,
@@ -1386,7 +1384,7 @@ const emailService = {
 			}
 		}
 
-		return { list: list, total: totalRow.total, latestEmail };
+		return { list, total: totalRow?.total, latestEmail };
 	},
 
 	async allEmailLatest(c, params) {
