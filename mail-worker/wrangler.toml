@@ -22,6 +22,9 @@ id = "2dc0372088fd408b890e54a492ed7204"
 #[[send_email]]
 #name = "email"			#CF发件, 配置后优先使用
 
+[[send_email]]
+name = "forward"		# 站内邮件转发到已验证的地址
+
 [ai]
 binding = "ai"
 
@@ -29,11 +32,18 @@ binding = "ai"
 binding = "assets"		#静态资源绑定名默认不可修改
 directory = "./dist"	#前端vue项目打包的静态资源存放位置,默认dist
 not_found_handling = "single-page-application"
-run_worker_first = true
+run_worker_first = ["/api/*", "/oss/*", "/static/*", "/attachments/*", "/proxy", "/realtime"]
 
 [triggers]
 crons = ["0 * * * *"]	#每小时执行；resetDaySendCount 仅在 UTC 0 点生效
 
+[[durable_objects.bindings]]
+name = "ws"
+class_name = "MailHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MailHub"]
 
 [vars]
 #ai_model = ""			#ai模型,不填默认使用@cf/meta/llama-3.1-8b-instruct-fast
@@ -41,6 +51,7 @@ crons = ["0 * * * *"]	#每小时执行；resetDaySendCount 仅在 UTC 0 点生�
 #orm_log = false			#是否sql日志
 #domain = []				#邮件域名可可配置多个 示例: ["example1.com","example2.com"]
 #admin = ""					#管理员的邮箱	示例: admin@example.com
+#password = ""				#仅在初始化且管理员不存在时使用，生产实例由控制台管理
 #jwt_secret = ""			#jwt令牌的密钥,随便填一串字符串
 
 [build]

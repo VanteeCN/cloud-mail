@@ -1,3 +1,5 @@
+import constant from '../const/constant';
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -44,6 +46,14 @@ const jwtUtils = {
 		const signatureStr = base64url(signature);
 
 		return `${data}.${signatureStr}`;
+	},
+
+	async verifySessionToken(c, token) {
+		if (!token) return null;
+		const payload = await this.verifyToken(c, token);
+		// Tokens issued before v3.6 had no generation. Both still require an active KV session.
+		const generation = payload?.gen === undefined ? 1 : payload.gen;
+		return generation === constant.AUTH_GEN ? payload : null;
 	},
 
 	async verifyToken(c, token) {

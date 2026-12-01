@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Only exercise the isolated Wrangler listener; never touches an Internet mailbox."""
 import json
+import os
 from pathlib import Path
 import secrets
 import subprocess
@@ -52,7 +53,8 @@ assert admin_profile['permKeys'] == ['*']
 for path in ('/analysis/echarts?timeZone=Asia%2FShanghai', '/user/list?num=1&size=20', '/allEmail/list?size=20&full=0', '/role/list'):
     assert request(path, token=reader)['code'] == 403, 'Ordinary user accessed an admin API'
 
-subprocess.run([str(ROOT / 'node_modules/.bin/wrangler.cmd'), 'd1', 'execute', 'mobile-test-mail', '--local',
+wrangler = 'wrangler.cmd' if os.name == 'nt' else 'wrangler'
+subprocess.run([str(ROOT / 'node_modules/.bin' / wrangler), 'd1', 'execute', 'mobile-test-mail', '--local',
     '--config', 'wrangler-mobile-local.toml', '--persist-to', '.wrangler/mobile-local', '--command',
     "UPDATE setting SET send=0; UPDATE role SET send_type='internal' WHERE is_default=1"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 assert request('/init/local-mobile-tests-never-production').get('data') == 'success'
