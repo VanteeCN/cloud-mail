@@ -21,7 +21,12 @@ const publicService = {
 
 	async emailList(c, params) {
 
-		let { toEmail, content, subject, sendName, sendEmail, timeSort, num, size, type , isDel } = params
+		const { toEmail, toEmailMatch, content, subject, sendName, sendEmail, timeSort, type, isDel } = params;
+		let { num, size } = params;
+		const isAddress = typeof toEmail === 'string' && verifyUtils.isEmail(toEmail);
+		if (toEmailMatch === 'exact' && !isAddress) {
+			throw new BizError(t('notEmail'), 400);
+		}
 
 		const query = orm(c).select({
 				emailId: email.emailId,
@@ -53,7 +58,10 @@ const publicService = {
 		let conditions = []
 
 		if (toEmail) {
-			conditions.push(sql`${email.toEmail} COLLATE NOCASE LIKE ${toEmail}`)
+			const recipient = sql`${email.toEmail} COLLATE NOCASE`;
+			// A full address without LIKE wildcards can use an equality seek on the existing index.
+			const exact = isAddress && (toEmailMatch === 'exact' || !/[%_]/.test(toEmail));
+			conditions.push(exact ? eq(recipient, toEmail) : sql`${recipient} LIKE ${toEmail}`);
 		}
 
 		if (sendEmail) {
