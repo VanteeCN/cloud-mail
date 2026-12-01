@@ -8,6 +8,9 @@ export const useAllEmailStore = defineStore('all-email', {
             startDate: '',
             endDate: '',
             status: 'all',
+            excludeSubject: '',
+            excludeSender: '',
+            excludeAddress: '',
         },
     }),
     actions: {

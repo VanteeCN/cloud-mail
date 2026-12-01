@@ -323,7 +323,7 @@ const latestEmail = ref(null)
 const scrollbarRef = ref(null)
 // iPad can report a Mac platform when requesting desktop websites.
 const isMacOS = /Mac/.test(navigator.platform) && navigator.maxTouchPoints <= 1
-let reqLock = false
+let activeListRequest = null
 let isMobile = ref(innerWidth < 1367)
 let skeletonRows = 0
 const timePaddingRight = ref('');
@@ -823,20 +823,14 @@ function jumpDetails(email) {
 
 function getEmailList(refresh = false) {
 
-  if (reqLock) return Promise.resolve(false);
+  if (!refresh && (activeListRequest || loading.value || noLoading.value)) return Promise.resolve(false);
 
   let emailId = emailList.length > 0 ? emailList.at(-1).emailId : 0;
 
-  reqLock = true
-
-  if (!refresh) {
-
-    if (loading.value || noLoading.value) {
-      reqLock = false
-      return Promise.resolve(false)
-    }
-
-  } else {
+  // A new search may supersede a page request that is still in flight.
+  const request = Symbol()
+  activeListRequest = request
+  if (refresh) {
     getSkeletonRows()
     emailId = 0
     loading.value = true
@@ -856,6 +850,7 @@ function getEmailList(refresh = false) {
     if (duration < 300 && !emailId) {
         await sleep(300 - duration)
     }
+    if (activeListRequest !== request) return false
     firstLoad.value = false
 
     let list = data.list.map(item => ({
@@ -880,8 +875,10 @@ function getEmailList(refresh = false) {
     total.value = data.total;
     return true;
   }).finally(() => {
-    loading.value = false
-    reqLock = false
+    if (activeListRequest === request) {
+      loading.value = false
+      activeListRequest = null
+    }
   })
 }
 

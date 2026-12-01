@@ -289,7 +289,27 @@ const emailService = {
 		return conditions;
 	},
 
-	allEmailListFilters({ emailId, name, subject, accountEmail, userEmail, type, timeSort, withCursor = true, text, searchType, startDate, endDate }) {
+	allEmailExclusions({ excludeSubject, excludeSender, excludeAddress }) {
+		const fields = [
+			[excludeSubject, [email.subject]],
+			[excludeSender, [email.name]],
+			[excludeAddress, [email.sendEmail, email.toEmail]],
+		];
+		const conditions = [];
+		for (const [value, columns] of fields) {
+			if (!value) continue;
+			const keywords = [...new Set(value.split(/[,，\r\n]+/).map(word => word.trim()).filter(Boolean))];
+			if (!keywords.length) continue;
+
+			// One JSON parameter per field keeps long lists within D1's bound-parameter limit.
+			const matches = columns.map(column => sql`instr(lower(${column}), lower(keyword.value)) > 0`);
+			conditions.push(sql`NOT EXISTS (SELECT 1 FROM json_each(${JSON.stringify(keywords)}) AS keyword
+				WHERE ${or(...matches)})`);
+		}
+		return conditions;
+	},
+
+	allEmailListFilters({ name, subject, accountEmail, userEmail, type, text, searchType, startDate, endDate }) {
 		const conditions = [
 			ne(email.status, emailConst.status.SAVING)
 		];
@@ -352,10 +372,6 @@ const emailService = {
 
 		const timeCond = this.createTimeCondition({ startDate, endDate });
 		if (timeCond) conditions.push(timeCond);
-
-		if (withCursor && emailId) {
-			conditions.push(timeSort ? gt(email.emailId, emailId) : lt(email.emailId, emailId));
-		}
 
 		return conditions;
 	},
@@ -1285,7 +1301,7 @@ const emailService = {
 
 	async allList(c, params) {
 
-		let { emailId, size, name, subject, accountEmail, userEmail, type, timeSort, full, text, searchType, startDate, endDate } = params;
+		let { emailId, size, userEmail, type, timeSort, full, text, searchType } = params;
 
 		size = Number(size);
 		emailId = Number(emailId) || 0;
@@ -1310,17 +1326,16 @@ const emailService = {
 
 		full = full === 1;
 
-		const filters = this.allEmailListFilters({ emailId, name, subject, accountEmail, userEmail, type, timeSort, text, searchType, startDate, endDate });
-		const countFilters = this.allEmailListFilters({ emailId, name, subject, accountEmail, userEmail, type, timeSort, text, searchType, startDate, endDate, withCursor: false });
+		const exclusions = this.allEmailExclusions(params);
+		const countWhere = and(...this.allEmailListFilters({ ...params, type }), ...exclusions);
+		const cursor = timeSort ? gt(email.emailId, emailId) : lt(email.emailId, emailId);
 		const searchUser = Boolean(text?.trim() && searchType === 'user');
 		const columns = full ? emailListColumns : emailBriefColumns;
 
-		const listWhere = and(...filters);
-		const countWhere = and(...countFilters);
 		const query = orm(c).select({ ...columns, userEmail: user.email })
 			.from(email)
-			.leftJoin(user, eq(email.userId, user.userId));
-		if (listWhere) query.where(listWhere);
+			.leftJoin(user, eq(email.userId, user.userId))
+			.where(and(countWhere, emailId ? cursor : undefined));
 
 		// count 不搜用户时无需 join user
 		const queryCount = userEmail || searchUser
@@ -1329,7 +1344,7 @@ const emailService = {
 				.leftJoin(user, eq(email.userId, user.userId))
 			: orm(c).select({ total: count() })
 				.from(email);
-		if (countWhere) queryCount.where(countWhere);
+		queryCount.where(countWhere);
 
 		if (timeSort) {
 			query.orderBy(asc(email.emailId));
@@ -1344,7 +1359,7 @@ const emailService = {
 			accountId: email.accountId,
 			userId: email.userId,
 		}).from(email)
-			.where(eq(email.type, emailConst.type.RECEIVE))
+			.where(and(eq(email.type, emailConst.type.RECEIVE), ...exclusions))
 			.orderBy(desc(email.emailId)).limit(1).get();
 
 		let [list, totalRow, latestEmail] = await Promise.all([listQuery, totalQuery, latestEmailQuery]);
@@ -1376,7 +1391,8 @@ const emailService = {
 				and(
 					gt(email.emailId, emailId),
 					eq(email.type, emailConst.type.RECEIVE),
-					ne(email.status, emailConst.status.SAVING)
+					ne(email.status, emailConst.status.SAVING),
+					...this.allEmailExclusions(params)
 				))
 			.orderBy(desc(email.emailId))
 			.limit(50);

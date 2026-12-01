@@ -73,6 +73,20 @@
                 />
               </div>
             </div>
+            <details class="exclusions" :open="hasSavedExclusions">
+              <summary class="search-content-title">{{ t('excludeKeywords') }}</summary>
+              <p class="exclusion-help">{{ t('excludeKeywordHint') }}</p>
+              <div v-for="field in exclusionFields" :key="field.key" class="exclusion-field">
+                <label :for="'all-mail-' + field.key">{{ t(field.label) }}</label>
+                <el-input
+                  :id="'all-mail-' + field.key"
+                  v-model="exclusions[field.key]"
+                  autocomplete="off"
+                  clearable
+                  @keyup.enter="handleSearch"
+                />
+              </div>
+            </details>
           </div>
           <div class="search-actions">
             <el-button @click="handleReset">{{ t('reset') }}</el-button>
@@ -85,7 +99,7 @@
 </template>
 
 <script setup>
-import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import {computed, onBeforeUnmount, onMounted, reactive, ref, watch} from 'vue'
 import {useRoute} from 'vue-router'
 import {Icon} from '@iconify/vue'
 import {useI18n} from 'vue-i18n'
@@ -116,6 +130,14 @@ const statusOptions = computed(() => [
   {label: t('noRecipientTitle'), value: 'noone'},
 ])
 
+const exclusionFields = [
+  {key: 'excludeSubject', label: 'subject'},
+  {key: 'excludeSender', label: 'sender'},
+  {key: 'excludeAddress', label: 'searchMailAddresses'},
+]
+const exclusions = reactive({excludeSubject: '', excludeSender: '', excludeAddress: ''})
+const hasSavedExclusions = computed(() => exclusionFields.some(({key}) => allEmailStore.searchParams[key]))
+
 const searchRef = ref(null)
 const inputRef = ref(null)
 const searchText = ref('')
@@ -141,6 +163,9 @@ const savedSearchSummary = computed(() => {
 
   if (text) {
     parts.push(`${t(fieldKeys[params.type] || fieldKeys.subject)}:${text}`)
+  }
+  for (const {key, label} of exclusionFields) {
+    if (params[key]) parts.push(t('excludeSearchSummary', {field: t(label), words: params[key]}))
   }
   if (params.status && params.status !== 'all') {
     parts.push(statusOptions.value.find(option => option.value === params.status)?.label || '')
@@ -207,6 +232,7 @@ function restoreSavedSearch() {
     : 'all'
   startDate.value = toLocalSearchDate(params.startDate)
   endDate.value = toLocalSearchDate(params.endDate)
+  for (const {key} of exclusionFields) exclusions[key] = params[key] || ''
 }
 
 function toLocalSearchDate(dateValue) {
@@ -265,7 +291,11 @@ function formatSearchDate(dateValue, endOfDay = false) {
 }
 
 function handleSearch() {
+  for (const {key} of exclusionFields) {
+    exclusions[key] = exclusions[key].split(/[,，\r\n]+/).map(word => word.trim()).filter(Boolean).join(', ')
+  }
   allEmailStore.setSearchParams({
+    ...exclusions,
     text: searchText.value.trim(),
     type: searchType.value,
     status: mailStatus.value,
@@ -283,6 +313,9 @@ function handleReset() {
   startDate.value = ''
   endDate.value = ''
   allEmailStore.setSearchParams({
+    excludeSubject: '',
+    excludeSender: '',
+    excludeAddress: '',
     text: '',
     type: 'subject',
     status: 'all',
@@ -486,6 +519,9 @@ onBeforeUnmount(() => {
   position: relative;
   z-index: 1;
   padding: 3px;
+  max-height: calc(100dvh - 80px);
+  overflow-y: auto;
+  box-sizing: border-box;
   background-color: var(--el-card-bg-color) !important;
 }
 
@@ -523,6 +559,28 @@ onBeforeUnmount(() => {
 
 .search-type-title {
   margin-top: 20px;
+}
+
+.exclusions {
+  margin-top: 16px;
+
+  summary {
+    cursor: pointer;
+  }
+}
+
+.exclusion-help {
+  margin: 6px 0 10px;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+
+.exclusion-field {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
 }
 
 .search-options {

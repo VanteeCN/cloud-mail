@@ -54,7 +54,7 @@
 <script setup>
 import {starAdd, starCancel} from "@/request/star.js";
 import emailScroll from "@/components/email-scroll/index.vue"
-import {defineOptions, reactive, ref, watch, onActivated, onDeactivated} from "vue";
+import {computed, defineOptions, reactive, ref, watch, onActivated, onDeactivated} from "vue";
 import {useAllEmailStore} from "@/store/all-email.js";
 import {useEmailStore} from "@/store/email.js";
 import {
@@ -78,6 +78,14 @@ defineOptions({
 const {t} = useI18n();
 const emailStore = useEmailStore();
 const allEmailStore = useAllEmailStore();
+const exclusionParams = computed(() => {
+  const {excludeSubject, excludeSender, excludeAddress} = allEmailStore.searchParams
+  return {
+    excludeSubject: excludeSubject || undefined,
+    excludeSender: excludeSender || undefined,
+    excludeAddress: excludeAddress || undefined,
+  }
+})
 const settingStore = useSettingStore();
 const clearTime = ref('')
 const sysEmailScroll = ref({})
@@ -211,6 +219,7 @@ function jumpContent(email) {
 
 function getEmailList(emailId, size) {
   const search = allEmailStore.searchParams
+  const exclusions = exclusionParams.value
   return emailStore.fetchList(full => allEmailList({
     emailId,
     size,
@@ -221,6 +230,7 @@ function getEmailList(emailId, size) {
     searchType: search.type,
     startDate: search.startDate,
     endDate: search.endDate,
+    ...exclusions,
   }))
 }
 
@@ -254,20 +264,16 @@ async function pullLatest() {
 
   try {
     const curTimeSort = params.timeSort
-    const curStatus = search.status
-    const list = await allEmailLatest(latestId)
+    const list = await allEmailLatest(latestId, exclusionParams.value)
 
-    if (list.length === 0) {
-      return
-    }
-
-    if (params.timeSort !== curTimeSort || allEmailStore.searchParams.status !== curStatus) {
+    if (list.length === 0 || search !== allEmailStore.searchParams || params.timeSort !== curTimeSort) {
       return
     }
 
     emailStore.applyFullList(list)
 
     for (let email of list) {
+      if (search !== allEmailStore.searchParams || params.timeSort !== curTimeSort) return
       sysEmailScroll.value.addItem(email)
       await sleep(50)
     }
