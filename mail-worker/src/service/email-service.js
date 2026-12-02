@@ -2,7 +2,7 @@ import orm from '../entity/orm';
 import email from '../entity/email';
 import { emailListColumns, emailBriefColumns, EMAIL_LIST_TEXT_LEN } from '../lib/email-list-columns';
 import { attConst, emailConst, isDel, settingConst } from '../const/entity-const';
-import { and, desc, eq, gt, inArray, notInArray, lt, count, max, asc, sql, ne, or, lte, gte } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, lt, count, max, asc, sql, ne, or, lte, gte } from 'drizzle-orm';
 import { star } from '../entity/star';
 import settingService from './setting-service';
 import accountService from './account-service';
@@ -29,7 +29,7 @@ import verifyUtils from '../utils/verify-utils';
 import { notifyMailWsFromContext } from '../websocket/notify';
 import proxyService from './proxy-service';
 
-import { CLEAR_PAGE_SIZE, clearTextFilters, mailDeletionStatements } from '../lib/mail-cleanup';
+import { CLEAR_PAGE_SIZE, cleanupPage, clearTextFilters, mailDeletionStatements } from '../lib/mail-cleanup';
 
 const emailService = {
 	async detail(c, params, userId, administrative = false) {
@@ -1271,7 +1271,7 @@ const emailService = {
 	},
 
 	async deleteEmailRows(c, ids) {
-		const statements = mailDeletionStatements(c.env.db, 'SELECT value FROM json_each(?)', JSON.stringify(ids));
+		const statements = mailDeletionStatements(c.env.db, '?', JSON.stringify(ids));
 		const [attachments, , , deleted] = await c.env.db.batch(statements);
 		await attService.removeUnreferencedFiles(c, attachments.results.map(row => row.key));
 		return deleted.meta.changes;
@@ -1473,36 +1473,27 @@ const emailService = {
 			const rows = await orm(c)
 				.select({ userId: user.userId })
 				.from(user)
-				.where(sql`${user.email} COLLATE NOCASE IN (${sql.join(excludeEmails.map(email => sql`${email}`), sql`, `)})`)
+				.where(sql`${user.email} COLLATE NOCASE IN (SELECT value FROM json_each(${JSON.stringify(excludeEmails)}))`)
 				.all();
 			excludeUserIds = rows.map(row => row.userId);
 		}
 
-		const batchSize = 95;
-
+		const protectedOwners = excludeUserIds.length
+			? sql`${email.userId} NOT IN (SELECT value FROM json_each(${JSON.stringify(excludeUserIds)}))` : undefined;
+		const conditions = [lt(email.createTime, cutoff), protectedOwners];
+		let last;
 		while (true) {
-			const conditions = [lt(email.createTime, cutoff)];
-			if (excludeUserIds.length) {
-				conditions.push(notInArray(email.userId, excludeUserIds));
-			}
-
-			const rows = await orm(c)
-				.select({ emailId: email.emailId })
-				.from(email)
-				.where(and(...conditions))
-				.limit(batchSize)
-				.all();
+			const rows = await cleanupPage(c, conditions, last).all();
 
 			if (!rows.length) {
 				break;
 			}
 
-			const emailIds = rows.map(row => row.emailId);
-			await this.physicsDelete(c, { emailIds: emailIds.join(',') });
-
-			if (rows.length < batchSize) {
+			await this.deleteEmailRows(c, rows.map(row => row.emailId));
+			if (rows.length < CLEAR_PAGE_SIZE) {
 				break;
 			}
+			last = rows.at(-1);
 		}
 	},
 

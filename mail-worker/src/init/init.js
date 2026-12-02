@@ -1,6 +1,7 @@
 import settingService from '../service/setting-service';
 import userService from '../service/user-service';
 import mailCleanupSchema from '../../../doc/migrations/scheduled-mail-cleanup.sql';
+import cleanupReadWindow from '../../../doc/migrations/cleanup-read-window.sql';
 
 const dbInit = {
 	async init(c) {
@@ -26,9 +27,21 @@ const dbInit = {
 		await this.v3_5DB(c);
 		await this.v3_6DB(c);
 		await c.env.db.prepare(mailCleanupSchema).run();
+		await this.cleanupReadDB(c);
 		await userService.initAdmin(c);
 		await settingService.refresh(c);
 		return c.text('success');
+	},
+
+	async cleanupReadDB(c) {
+		const db = c.env.db;
+		const { results } = await db.prepare("SELECT name FROM pragma_table_info('mail_cleanup_rule')").all();
+		const columns = new Set(results.map(row => row.name));
+		const statements = cleanupReadWindow.split('--> statement-breakpoint').map(text => text.trim());
+		await db.batch(statements.filter(text => {
+			const column = /^ALTER TABLE mail_cleanup_rule ADD COLUMN (\w+)/.exec(text);
+			return !column || !columns.has(column[1]);
+		}).map(text => db.prepare(text)));
 	},
 
 	async v3_6DB(c) {

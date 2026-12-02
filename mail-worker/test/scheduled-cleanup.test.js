@@ -1,7 +1,9 @@
 import { env } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import rules from '../src/service/mail-cleanup-rule-service';
+import emailService from '../src/service/email-service';
 import schema from '../../doc/migrations/scheduled-mail-cleanup.sql?raw';
+import readWindow from '../../doc/migrations/cleanup-read-window.sql?raw';
 
 const c = { env };
 const hour = 3_600_000;
@@ -18,6 +20,8 @@ beforeAll(async () => {
 		INSERT INTO setting VALUES ('other@example.test， PROTECTED@example.test ');
 	`.trim().replace(/^\s+/gm, ''));
 	await env.db.prepare(schema).run();
+	await env.db.prepare('CREATE INDEX idx_email_create_time ON email(create_time)').run();
+	await env.db.batch(readWindow.split('--> statement-breakpoint').map(statement => env.db.prepare(statement.trim())));
 });
 
 async function addRule(filters, intervalHours = 1, enabled = true) {
@@ -85,6 +89,96 @@ describe('conditional mail cleanup', () => {
 		expect(await rules.runDue(c, rule.nextRunAt + hour)).toBe(false);
 		expect(await countMail()).toBe(2);
 		expect((await rules.list(c))[0]).toMatchObject({runAt: null, lastDeleted: 2100, nextRunAt: rule.nextRunAt + 6 * hour});
+		await rules.runDue(c, rule.nextRunAt + 6 * hour);
+		expect(await countMail()).toBe(0);
+	});
+
+	it('revisits backdated arrivals, updated matches, completed deliveries and formerly excluded owners', async () => {
+		const rule = await addRule({type: 'include', subject: 'target'});
+		await mail('keep');
+		await mail('target', 2);
+		await mail('target');
+		await env.db.prepare('UPDATE email SET status = 6 WHERE email_id = 3').run();
+		const tick = rule.nextRunAt;
+		await rules.runDue(c, tick);
+		expect(await countMail()).toBe(3);
+		await env.db.prepare("UPDATE email SET subject = 'new target' WHERE email_id = 1").run();
+		await env.db.prepare('UPDATE email SET status = 0 WHERE email_id = 3').run();
+		await mail('backdated target');
+		await rules.runDue(c, tick + hour);
+		expect(await countMail()).toBe(1);
+		await env.db.prepare("UPDATE setting SET auto_clean_exclude = ''").run();
+		await rules.runDue(c, tick + 2 * hour);
+		expect(await countMail()).toBe(0);
+	});
+
+	it('allows an edited rule to match older mail and rechecks excluded users after login changes', async () => {
+		const rule = await addRule({subject: 'initial'});
+		await mail('new filter');
+		await mail('new filter', 2);
+		await rules.runDue(c, rule.nextRunAt);
+		await rules.save(c, rule.id, {...rule, filters: {subject: 'new filter'}});
+		await rules.runDue(c, rule.nextRunAt + hour);
+		expect(await countMail()).toBe(1);
+		await env.db.prepare("UPDATE user SET email = 'renamed@example.test' WHERE user_id = 2").run();
+		await rules.runDue(c, rule.nextRunAt + 2 * hour);
+		expect(await countMail()).toBe(0);
+	});
+
+	it('retains a rewind requested between batches of the same run', async () => {
+		const rule = await addRule({subject: 'target'});
+		await mail('target', 2);
+		await env.db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 2001)
+			INSERT INTO email(subject, user_id) SELECT 'target', 1 FROM n`).run();
+		expect(await rules.runDue(c, rule.nextRunAt)).toBe(true);
+		await env.db.prepare("UPDATE setting SET auto_clean_exclude = ''").run();
+		await rules.runDue(c, rule.nextRunAt);
+		expect(await countMail()).toBe(1);
+		await rules.runDue(c, rule.nextRunAt + hour);
+		expect(await countMail()).toBe(0);
+	});
+
+	it('resumes the remaining IDs of an older in-flight deployment before checkpointing', async () => {
+		const rule = await addRule({subject: 'target'});
+		await env.db.prepare('UPDATE mail_cleanup_rule SET run_at = ?, before_id = 3 WHERE rule_id = ?')
+			.bind(rule.nextRunAt, rule.id).run();
+		for (let i = 0; i < 3; i++) await mail('target');
+		await rules.runDue(c, rule.nextRunAt);
+		expect(await env.db.prepare('SELECT email_id FROM email').first('email_id')).toBe(3);
+		await rules.runDue(c, rule.nextRunAt + hour);
+		expect(await countMail()).toBe(0);
+	});
+
+	it('bounds repeated substring searches by the new date range in D1', async () => {
+		const rule = await addRule({subject: 'needle', type: 'include'});
+		await env.db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 3000)
+			INSERT INTO email(subject, user_id) SELECT 'old', 1 FROM n`).run();
+		await rules.runDue(c, rule.nextRunAt);
+		const insert = env.db.prepare('INSERT INTO email(subject, user_id, create_time) VALUES (?, 1, ?)');
+		for (const subject of ['new mail', 'new needle']) await insert.bind(subject, date(rule.nextRunAt + 1000)).run();
+		let pageReads = 0;
+		const db = {
+			prepare: statement => env.db.prepare(statement),
+			async batch(statements) {
+				const result = await env.db.batch(statements);
+				pageReads += result.reduce((sum, statement) => sum + statement.meta.rows_read, 0);
+				return result;
+			},
+		};
+		await rules.runDue({env: {db}}, rule.nextRunAt + hour);
+		expect(pageReads).toBeLessThan(100);
+		expect(await countMail()).toBe(3001);
+	});
+
+	it('advances legacy retention across pages and keeps excluded owners and young mail', async () => {
+		await env.db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 1500)
+			INSERT INTO email(subject, user_id) SELECT 'old', 1 + (i % 2) FROM n`).run();
+		await env.db.prepare("INSERT INTO email(subject, user_id, create_time) VALUES ('new', 1, CURRENT_TIMESTAMP)").run();
+		const settings = {autoCleanDays: 3, autoCleanExclude: 'Protected@example.test'};
+		await emailService.autoClean({env, get: () => settings});
+		expect(await countMail()).toBe(751);
+		expect(await env.db.prepare("SELECT COUNT(*) FROM email WHERE subject = 'old' AND user_id = 1")
+			.first('COUNT(*)')).toBe(0);
 	});
 
 	it('keeps mail and its star if a pause commits between page selection and the delete transaction', async () => {

@@ -224,8 +224,8 @@ const attService = {
 		// A file may be referenced more than once by the same or another message.
 		for (let i = 0; i < keys.length; i += 100) {
 			const { results } = await c.env.db.prepare(`
-				SELECT value AS key FROM json_each(?1)
-				EXCEPT SELECT key FROM attachments WHERE key IN (SELECT value FROM json_each(?1))
+				SELECT DISTINCT candidate.value AS key FROM json_each(?) AS candidate
+				WHERE NOT EXISTS (SELECT 1 FROM attachments WHERE key = candidate.value)
 			`).bind(JSON.stringify(keys.slice(i, i + 100))).all();
 			try {
 				await this.batchDelete(c, results.map(row => row.key));

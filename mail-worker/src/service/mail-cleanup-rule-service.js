@@ -1,10 +1,10 @@
-import { and, count, desc, lt, lte, ne, sql } from 'drizzle-orm';
+import { and, count, gte, lt, lte, ne, sql } from 'drizzle-orm';
 import orm from '../entity/orm';
 import email from '../entity/email';
 import { emailConst } from '../const/entity-const';
 import BizError from '../error/biz-error';
 import { t } from '../i18n/i18n';
-import { CLEAR_PAGE_SIZE, clearTextFilters, mailDeletionStatements } from '../lib/mail-cleanup';
+import { CLEAR_PAGE_SIZE, cleanupPage, clearTextFilters, mailDeletionStatements } from '../lib/mail-cleanup';
 import attService from './att-service';
 
 const HOUR = 3_600_000;
@@ -34,8 +34,11 @@ function normalizeFilters(input) {
 	return filters;
 }
 
-function conditions(filters, at) {
-	const cutoff = new Date(at - filters.minAgeDays * 24 * HOUR).toISOString().slice(0, 19).replace('T', ' ');
+function cutoffAt(filters, at) {
+	return new Date(at - filters.minAgeDays * 24 * HOUR).toISOString().slice(0, 19).replace('T', ' ');
+}
+
+function conditions(filters, cutoff) {
 	// Split the existing protection list into indexed user logins inside the same transaction as deletion.
 	const protectedUsers = sql`SELECT user_id FROM user WHERE email COLLATE NOCASE IN (
 		SELECT trim(value, char(9,10,11,12,13,32)) FROM setting,
@@ -63,39 +66,59 @@ async function runPage(c, rule, tick) {
 	const db = c.env.db;
 	const filters = normalizeFilters(JSON.parse(rule.filters));
 	if (!intervals.includes(rule.intervalHours)) throw invalid();
+	const cutoff = cutoffAt(filters, rule.runAt ?? tick);
 	if (rule.runAt === null) {
-		const started = await db.prepare(`UPDATE mail_cleanup_rule SET run_at = ?,
-			before_id = (SELECT COALESCE(MAX(email_id), 0) + 1 FROM email)
+		if (rule.scanFrom !== null) {
+			// An empty indexed date range can finish atomically without opening a deletion batch.
+			const idle = await db.prepare(`UPDATE mail_cleanup_rule SET last_run_at = ?, last_deleted = 0, next_run_at = ?
+				WHERE rule_id = ? AND revision = ? AND enabled = 1 AND run_at IS NULL AND next_run_at <= ?
+				  AND scan_from IS NOT NULL AND NOT EXISTS (
+					SELECT 1 FROM email WHERE create_time BETWEEN mail_cleanup_rule.scan_from AND ?
+				  )`).bind(tick, nextSlot(tick, rule.intervalHours), rule.id, rule.revision, tick, cutoff).run();
+			if (idle.meta.changes) return false;
+		}
+		const started = await db.prepare(`UPDATE mail_cleanup_rule SET run_at = ?, page_time = NULL,
+			next_scan_from = min(?, strftime('%Y-%m-%d %H:00:00', 'now')),
+			(before_id, snapshot_before_id) = (SELECT COALESCE(MAX(email_id), 0) + 1, COALESCE(MAX(email_id), 0) + 1 FROM email)
 			WHERE rule_id = ? AND revision = ? AND enabled = 1 AND run_at IS NULL AND next_run_at <= ?
-			RETURNING before_id`).bind(tick, rule.id, rule.revision, tick).first();
+			RETURNING before_id, scan_from`).bind(tick, cutoff, rule.id, rule.revision, tick).first();
 		if (!started) return false;
 		rule.runAt = tick;
 		rule.beforeId = started.before_id;
+		rule.snapshotBeforeId = started.before_id;
+		rule.scanFrom = started.scan_from;
+		rule.pageTime = null;
 	}
 
-	const candidates = orm(c).select({ email_id: email.emailId }).from(email)
-		.where(and(lt(email.emailId, rule.beforeId), ...conditions(filters, rule.runAt)))
-		.orderBy(desc(email.emailId)).limit(CLEAR_PAGE_SIZE).toSQL();
+	// An in-flight run from an older release already excluded everything above its ID cursor.
+	const ceiling = rule.snapshotBeforeId ?? rule.beforeId;
+	const after = rule.pageTime === null ? null : {createTime: rule.pageTime, emailId: rule.beforeId};
+	const bounds = [lt(email.emailId, ceiling), ...conditions(filters, cutoff)];
+	if (!after && rule.scanFrom !== null) bounds.push(gte(email.createTime, rule.scanFrom));
+	const candidates = cleanupPage(c, bounds, after).toSQL();
 	const guard = 'rule_id = ? AND revision = ? AND enabled = 1 AND run_at = ? AND before_id = ?';
 	const state = [rule.id, rule.revision, rule.runAt, rule.beforeId];
 
 	// The ID list is private to this transaction. A concurrent edit, pause or replay fails the guard.
-	const selectPage = db.prepare(`UPDATE mail_cleanup_rule SET page_ids =
-		(SELECT json_group_array(email_id) FROM (${candidates.sql})) WHERE ${guard}`)
-		.bind(...candidates.params, ...state);
-	const idSet = `SELECT value FROM json_each((SELECT page_ids FROM mail_cleanup_rule WHERE ${guard}))`;
+	const selectPage = db.prepare(`UPDATE mail_cleanup_rule SET snapshot_before_id = ?, (page_ids, page_time) =
+		(SELECT json_group_array(email_id), MAX(create_time) FROM (${candidates.sql})) WHERE ${guard}`)
+		.bind(ceiling, ...candidates.params, ...state);
+	const idsJson = `(SELECT page_ids FROM mail_cleanup_rule WHERE ${guard})`;
 	const advance = db.prepare(`UPDATE mail_cleanup_rule SET run_deleted = run_deleted + json_array_length(page_ids),
 		before_id = CASE WHEN json_array_length(page_ids) = ? THEN json_extract(page_ids, '$[#-1]') ELSE 0 END,
-		page_ids = '[]' WHERE ${guard} RETURNING before_id`).bind(CLEAR_PAGE_SIZE, ...state);
+		page_ids = '[]' WHERE ${guard} RETURNING before_id, page_time`).bind(CLEAR_PAGE_SIZE, ...state);
 	const finish = db.prepare(`UPDATE mail_cleanup_rule SET last_deleted = run_deleted, last_run_at = run_at,
-		run_deleted = 0, run_at = NULL, before_id = NULL, next_run_at = ?
+		run_deleted = 0, run_at = NULL, before_id = NULL, next_run_at = ?,
+		scan_from = next_scan_from, snapshot_before_id = NULL, page_time = NULL
 		WHERE rule_id = ? AND revision = ? AND run_at = ? AND before_id = 0`)
 		.bind(nextSlot(Math.max(tick, rule.runAt), rule.intervalHours), rule.id, rule.revision, rule.runAt);
 	const [, attachments, , , , progress] = await db.batch([
-		selectPage, ...mailDeletionStatements(db, idSet, ...state), advance, finish,
+		selectPage, ...mailDeletionStatements(db, idsJson, ...state), advance, finish,
 	]);
 	await attService.removeUnreferencedFiles(c, attachments.results.map(row => row.key));
+	rule.snapshotBeforeId = ceiling;
 	rule.beforeId = progress.results[0]?.before_id;
+	rule.pageTime = progress.results[0]?.page_time;
 	return !!rule.beforeId;
 }
 
@@ -105,8 +128,9 @@ export default {
 		return results.map(({ beforeId, ...row }) => ({ ...row, filters: JSON.parse(row.filters), enabled: !!row.enabled }));
 	},
 
-	async preview(c, filters) {
-		return orm(c).select({ total: count() }).from(email).where(and(...conditions(normalizeFilters(filters), Date.now()))).get();
+	async preview(c, input) {
+		const filters = normalizeFilters(input);
+		return orm(c).select({ total: count() }).from(email).where(and(...conditions(filters, cutoffAt(filters, Date.now())))).get();
 	},
 
 	async save(c, id, input) {
@@ -130,7 +154,8 @@ export default {
 	},
 
 	async runDue(c, tick) {
-		const { results: due } = await c.env.db.prepare(`SELECT ${ruleColumns} FROM mail_cleanup_rule
+		const { results: due } = await c.env.db.prepare(`SELECT ${ruleColumns}, scan_from AS scanFrom,
+			snapshot_before_id AS snapshotBeforeId, page_time AS pageTime FROM mail_cleanup_rule
 			WHERE enabled = 1 AND next_run_at <= ? ORDER BY next_run_at, rowid LIMIT ?`).bind(tick, PAGE_BUDGET).all();
 		if (!due.length) return false;
 		let failure;
