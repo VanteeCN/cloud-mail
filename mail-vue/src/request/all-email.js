@@ -1,5 +1,21 @@
 import http from '@/axios/index.js';
 
+export function getAllEmailPage(params) {
+    return http.get('/allEmail/page', {params})
+}
+
+export function getAllEmailCount(params) {
+    return http.get('/allEmail/page/count', {params})
+}
+
+export function getNewestAllEmail(params) {
+    return http.get('/allEmail/page/newest', {params, noMsg: true, timeout: 35_000})
+}
+
+export function getAllEmailPageDetail(emailId) {
+    return http.get('/allEmail/page/detail', {params: {emailId}})
+}
+
 export function allEmailList(params) {
     return http.get('/allEmail/list', {params: {...params}})
 }

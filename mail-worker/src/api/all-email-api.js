@@ -3,6 +3,11 @@ import emailService from '../service/email-service';
 import mailCleanupRules from '../service/mail-cleanup-rule-service';
 import result from '../model/result';
 
+app.get('/allEmail/page', async c => c.json(result.ok(await emailService.allEmailPage(c, c.req.query()))));
+app.get('/allEmail/page/count', async c => c.json(result.ok(await emailService.allEmailPageCount(c, c.req.query()))));
+app.get('/allEmail/page/newest', async c => c.json(result.ok(await emailService.allEmailPageNewest(c, c.req.query()))));
+app.get('/allEmail/page/detail', async c => c.json(result.ok(await emailService.allEmailPageDetail(c, c.req.query()))));
+
 app.get('/allEmail/detail', async (c) => {
 	return c.json(result.ok(await emailService.detail(c, c.req.query(), null, true)));
 });

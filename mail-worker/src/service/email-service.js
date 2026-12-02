@@ -31,6 +31,12 @@ import proxyService from './proxy-service';
 
 import { CLEAR_PAGE_SIZE, cleanupPage, clearTextFilters, mailDeletionStatements } from '../lib/mail-cleanup';
 
+function pageCursor(value) {
+	const id = Number(value ?? 0);
+	if (!Number.isSafeInteger(id) || id < 0) throw new BizError('无效的邮件游标', 400);
+	return id;
+}
+
 const emailService = {
 	async detail(c, params, userId, administrative = false) {
 		const id = Number(params.emailId);
@@ -310,7 +316,7 @@ const emailService = {
 		return conditions;
 	},
 
-	allEmailListFilters({ name, subject, accountEmail, userEmail, type, text, searchType, startDate, endDate }) {
+	allEmailListFilters({ name, subject, accountEmail, userEmail, type, text, searchType, startDate, endDate }, withinIdRange = false) {
 		const conditions = [
 			ne(email.status, emailConst.status.SAVING)
 		];
@@ -336,7 +342,7 @@ const emailService = {
 		}
 
 		if (accountEmail) {
-			conditions.push(this.emailAddressCondition(accountEmail + '%'));
+			conditions.push(this.allEmailAddressFilter(accountEmail + '%', withinIdRange));
 		}
 
 		if (name) {
@@ -367,14 +373,25 @@ const emailService = {
 			}
 
 			if (searchType === 'account') {
-				conditions.push(this.emailAddressCondition(searchText));
+				conditions.push(this.allEmailAddressFilter(searchText, withinIdRange));
 			}
 		}
 
-		const timeCond = this.createTimeCondition({ startDate, endDate });
-		if (timeCond) conditions.push(timeCond);
+		if (withinIdRange) {
+			if (startDate) conditions.push(gte(email.createTime, startDate));
+			if (endDate) conditions.push(lte(email.createTime, endDate));
+		} else {
+			const timeCond = this.createTimeCondition({ startDate, endDate });
+			if (timeCond) conditions.push(timeCond);
+		}
 
 		return conditions;
+	},
+
+	allEmailAddressFilter(pattern, withinIdRange) {
+		if (!withinIdRange) return this.emailAddressCondition(pattern);
+		// For a cursor range, test the candidate rows directly instead of building two database-wide ID lists.
+		return or(sql`${email.toEmail} COLLATE NOCASE LIKE ${pattern}`, sql`${email.sendEmail} COLLATE NOCASE LIKE ${pattern}`);
 	},
 
 	async delete(c, params, userId) {
@@ -1305,6 +1322,55 @@ const emailService = {
 			))
 			.groupBy(email.userId);
 		return result;
+	},
+
+	allEmailPageQuery(c, params, columns, cursor, includeUser = false) {
+		const query = orm(c).select(columns).from(email);
+		if (includeUser || params.userEmail || (params.text?.trim() && params.searchType === 'user')) {
+			query.leftJoin(user, eq(email.userId, user.userId));
+		}
+		return query.where(and(...this.allEmailListFilters(params, Boolean(cursor)), ...this.allEmailExclusions(params), cursor));
+	},
+
+	async allEmailPage(c, params) {
+		const size = Number(params.size ?? 10);
+		if (![10, 20, 50].includes(size)) throw new BizError('无效的每页邮件数', 400);
+		const before = pageCursor(params.beforeId);
+		const through = pageCursor(params.throughId);
+		const cursor = and(before ? lt(email.emailId, before) : undefined, through ? lte(email.emailId, through) : undefined);
+		const rows = await this.allEmailPageQuery(c, params, { ...emailBriefColumns, userEmail: user.email },
+			cursor, true)
+			.orderBy(desc(email.emailId)).limit(size + 1).all();
+		const hasMore = rows.length > size;
+		if (hasMore) rows.pop();
+		return { list: this.applyListText(rows), hasMore };
+	},
+
+	allEmailPageCount(c, params) {
+		return this.allEmailPageQuery(c, params, { total: count() }).get();
+	},
+
+	async allEmailPageNewest(c, params) {
+		const after = pageCursor(params.afterId);
+		const last = await orm(c).select({ id: email.emailId }).from(email).orderBy(desc(email.emailId)).limit(1).get();
+		const throughId = last?.id ?? 0;
+		if (throughId <= after) return { throughId, emailId: null };
+		// Advance past excluded mail as well, so a quiet filtered view never re-scans it on every poll.
+		const match = await this.allEmailPageQuery(c, params, { id: email.emailId },
+			and(gt(email.emailId, after), lte(email.emailId, throughId)))
+			.orderBy(desc(email.emailId)).limit(1).get();
+		return { throughId, emailId: match?.id ?? null };
+	},
+
+	async allEmailPageDetail(c, params) {
+		const id = Number(params.emailId);
+		const row = Number.isSafeInteger(id) && id > 0 && await orm(c)
+			.select({ ...emailListColumns, userEmail: user.email }).from(email)
+			.leftJoin(user, eq(email.userId, user.userId))
+			.where(and(eq(email.emailId, id), ne(email.status, emailConst.status.SAVING))).get();
+		if (!row) throw new BizError('邮件不存在', 404);
+		await this.emailAddAtt(c, [row]);
+		return row;
 	},
 
 	async allList(c, params) {

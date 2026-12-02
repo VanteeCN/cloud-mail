@@ -4,7 +4,7 @@
       <el-checkbox
           v-model="checkAll"
           :indeterminate="isIndeterminate"
-          :disabled="!emailList.length || loading"
+          :disabled="!emailList.length || listLoading"
           @change="handleCheckAllChange"
       >
       </el-checkbox>
@@ -21,7 +21,9 @@
       </div>
 
       <div class="header-right">
-        <span class="email-count" v-if="total">{{ $t('emailCount', {total: total}) }}</span>
+        <slot name="count">
+          <span class="email-count" v-if="total">{{ $t('emailCount', {total: total}) }}</span>
+        </slot>
         <Icon v-if="showAccountIcon" class="more-icon icon" width="16" height="16" icon="akar-icons:dot-grid-fill"
               @click="changeAccountShow"/>
       </div>
@@ -34,7 +36,7 @@
                         :options="{ itemHeight: itemHeight, overscan: 15 }"
                         class="virtual"
                         style="height: 100%"
-                        v-if="!loading && emailList.length > 0"
+                        v-if="!listLoading && emailList.length > 0"
                         :key="keyCount"
         >
           <template #default="{ data: item, index }" >
@@ -124,22 +126,24 @@
             </div>
           </template>
         </UseVirtualList>
-      <skeletonBlock v-if="firstLoad && showFirstLoading"
+      <skeletonBlock v-if="!pageRows && firstLoad && showFirstLoading"
                        :rows="20"
                        :showStar="showStar"
                        :accountShow="accountShow"
                        :showStatus="showStatus"
                        :showUserInfo="showUserInfo"
                        :type="type"/>
-      <skeletonBlock v-if="loading"
-                       :rows="skeletonRows"
+      <skeletonBlock v-if="listLoading"
+                       :rows="pageRows ? 5 : skeletonRows"
                        :showStar="showStar"
                        :accountShow="accountShow"
                        :showStatus="showStatus"
                        :showUserInfo="showUserInfo"
                        :type="type"/>
-      <div class="empty" v-if="noLoading && emailList.length === 0 && !loading">
-        <el-empty :image-size="isMobile ? 120 : null" :description="$t('noMessagesFound')"/>
+      <div class="empty" v-if="(pageRows || noLoading) && emailList.length === 0 && !listLoading">
+        <slot name="empty">
+          <el-empty :image-size="isMobile ? 120 : null" :description="$t('noMessagesFound')"/>
+        </slot>
       </div>
     </div>
     <el-dropdown
@@ -250,6 +254,8 @@ import { useScroll } from '@vueuse/core'
 
 const props = defineProps({
   getEmailList: Function,
+  pageRows: Array,
+  pageLoading: Boolean,
   emailDelete: Function,
   emailRead: Function,
   starAdd: Function,
@@ -302,13 +308,14 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['jump', 'refresh-before', 'refresh-success', 'delete-draft', 'right-search'])
+const emit = defineEmits(['jump', 'refresh-before', 'refresh-success', 'delete-draft', 'right-search', 'page-refresh', 'page-deleted'])
 
 const {t} = useI18n()
 const settingStore = useSettingStore()
 const uiStore = useUiStore();
 const emailStore = useEmailStore();
 const loading = ref(false);
+const listLoading = computed(() => props.pageRows ? props.pageLoading : loading.value)
 const followLoading = ref(false);
 const noLoading = ref(false);
 const emailList = reactive([])
@@ -384,7 +391,23 @@ onUnmounted(() => {
   clearInterval(timer)
 })
 
-getEmailList()
+if (props.pageRows) {
+  watch(() => props.pageLoading, busy => {
+    if (!busy) return
+    handleCheckAllChange(false)
+    scrollTop = 0
+    dropdownRef.value?.handleClose()
+  })
+  watch(() => props.pageRows, rows => {
+    const selected = new Set(getSelectedMailsIds())
+    const items = rows.map(row => ({...row, checked: selected.has(row.emailId)}))
+    handleList(items)
+    emailList.splice(0, emailList.length, ...items)
+    updateCheckStatus()
+  }, {immediate: true})
+} else {
+  getEmailList()
+}
 
 window.onresize = () => {
   isMobile.value = innerWidth < 1367
@@ -451,7 +474,7 @@ watch(noLoading, (isNoLoading) => {
 
 // 监听是否到达底部
 watch(() => arrivedState.bottom, (isBottom) => {
-  if (isBottom && !loading.value) {
+  if (!props.pageRows && isBottom && !loading.value) {
     loadData();
   }
 });
@@ -700,6 +723,10 @@ function handleDelete() {
 }
 
 function deleteEmail(emailIds) {
+  if (props.pageRows) {
+    emit('page-deleted', emailIds)
+    return
+  }
   emailIds.forEach(emailId => {
     emailList.forEach((item, index) => {
       if (emailId === item.emailId) {
@@ -919,6 +946,10 @@ watch(() => props.highlightText, () => {
 })
 
 function refresh() {
+  if (props.pageRows) {
+    emit('page-refresh')
+    return
+  }
   emit('refresh-before')
   if (props.skeleton) {
     scrollbarRef.value.setScrollTop(0)

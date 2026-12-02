@@ -1,30 +1,43 @@
 <template>
   <div class="email-list-box">
-    <emailScroll ref="sysEmailScroll"
-                 :get-emailList="getEmailList"
+    <emailScroll :page-rows="rows"
+                 :page-loading="loading"
                  :email-delete="allEmailDelete"
-                 :star-add="starAdd"
-                 :star-cancel="starCancel"
                  :show-star="false"
                  show-user-info
                  show-status
                  actionLeft="4px"
                  :show-account-icon="false"
-                 :time-sort="params.timeSort"
-                 :item-height="65"
                  @jump="jumpContent"
-                 @refresh-success="onRefreshSuccess"
+                 @page-refresh="refresh"
+                 @page-deleted="deleted"
                  @right-search="rightSearch"
                  :highlight-text="allEmailStore.searchParams.text"
-                 :type="'all-email'"
-
-    >
+                 type="all-email">
       <template #first>
         <button v-perm="'all-email:delete'" class="clear-trigger" :aria-label="t('clearEmail')" :title="t('clearEmail')" @click="openBathDelete">
           <Icon icon="fluent:broom-sparkle-16-regular" width="22" height="22"/>
         </button>
       </template>
+      <template #count>
+        <span v-if="total !== null" class="mail-total">{{ t('emailCount', {total}) }}</span>
+        <el-button v-else link type="primary" :loading="counting" @click="showCount">{{ t('showMailCount') }}</el-button>
+      </template>
+      <template v-if="failedPage" #empty><span>{{ t('mailPageFailed') }}</span></template>
     </emailScroll>
+    <nav class="mail-pages" :aria-label="t('mailPagination')">
+      <div class="page-status" aria-live="polite">
+        <el-button v-if="failedPage" link type="primary" @click="retry">{{ t('retryMailPage') }}</el-button>
+        <el-button v-else-if="newMail" link type="primary" @click="refresh">{{ t('showNewMail') }}</el-button>
+        <span v-else-if="openingId">{{ t('openingMail') }}</span>
+      </div>
+      <select v-model.number="size" :aria-label="t('mailPageSize')">
+        <option v-for="n in [10, 20, 50]" :key="n" :value="n">{{ t('mailsPerPage', {n}) }}</option>
+      </select>
+      <el-button size="small" :disabled="loading || pageNumber === 1" @click="changePage(-1)">{{ t('prevMailPage') }}</el-button>
+      <span aria-live="polite">{{ t('mailPageNumber', {n: pageNumber}) }}</span>
+      <el-button size="small" :disabled="loading || !hasMore" @click="changePage(1)">{{ t('nextMailPage') }}</el-button>
+    </nav>
     <el-dialog v-model="showBathDelete" :title="$t('clearEmail')" width="335"
                :close-on-click-modal="!clearLoading" :close-on-press-escape="!clearLoading" :show-close="!clearLoading"
                @closed="closedClear">
@@ -61,25 +74,21 @@
 </template>
 
 <script setup>
-import {starAdd, starCancel} from "@/request/star.js";
 import emailScroll from "@/components/email-scroll/index.vue"
 import CleanupRules from "./cleanup-rules.vue"
-import {computed, defineOptions, reactive, ref, watch, onActivated, onDeactivated} from "vue";
+import {useMailPages} from "./use-mail-pages.js"
+import {computed, defineOptions, reactive, ref, watch, onDeactivated} from "vue";
 import {useAllEmailStore} from "@/store/all-email.js";
 import {useEmailStore} from "@/store/email.js";
 import {
-  allEmailList,
   allEmailDelete,
   allEmailBatchDelete,
-  allEmailLatest
+  getAllEmailPageDetail
 } from "@/request/all-email.js";
 import {Icon} from "@iconify/vue";
 import router from "@/router/index.js";
 import {useI18n} from 'vue-i18n';
 import {toUtc} from "@/utils/day.js";
-import {sleep} from "@/utils/time-utils.js";
-import {useSettingStore} from "@/store/setting.js";
-import {allEmailWs} from "@/websocket/client.js";
 
 defineOptions({
   name: 'all-email'
@@ -88,52 +97,18 @@ defineOptions({
 const {t} = useI18n();
 const emailStore = useEmailStore();
 const allEmailStore = useAllEmailStore();
-const exclusionParams = computed(() => {
-  const {excludeSubject, excludeSender, excludeAddress} = allEmailStore.searchParams
-  return {
-    excludeSubject: excludeSubject || undefined,
-    excludeSender: excludeSender || undefined,
-    excludeAddress: excludeAddress || undefined,
-  }
+const filters = computed(() => {
+  const {type: searchType, status, ...search} = allEmailStore.searchParams
+  return {...search, searchType, type: status || 'all'}
 })
-const settingStore = useSettingStore();
+const {size, rows, pageNumber, hasMore, loading, failedPage, newMail, total, counting,
+  showCount, refresh, changePage, deleted, retry} = useMailPages(filters)
 const clearTime = ref('')
-const sysEmailScroll = ref({})
 const showBathDelete = ref(false)
 const showCleanupRules = ref(false)
 const clearLoading = ref(false)
 const pendingClear = ref(null)
 const clearError = ref('')
-let pullTimer = null
-
-onActivated(() => {
-  allEmailWs.start({
-    getRefreshInterval: () => settingStore.settings.autoRefresh,
-    onMessage: () => schedulePullLatest(),
-    onReconnect: () => schedulePullLatest(),
-  });
-  if (settingStore.settings.autoRefresh > 1) schedulePullLatest()
-})
-
-onDeactivated(() => {
-  if (pullTimer) {
-    window.clearTimeout(pullTimer)
-    pullTimer = null
-  }
-  allEmailWs.stop()
-})
-
-watch(() => settingStore.settings.autoRefresh, () => {
-  allEmailWs.sync()
-})
-
-function onRefreshSuccess() {
-  allEmailWs.retryNow()
-}
-
-const params = reactive({
-  timeSort: 0,
-})
 
 const clearParams = reactive({
   subject: '',
@@ -162,14 +137,6 @@ watch([clearParams, clearTime], () => {
   pendingClear.value = null
   clearError.value = ''
 }, {deep: true})
-
-watch(
-  () => allEmailStore.searchParams,
-  () => {
-    sysEmailScroll.value.refreshList?.()
-  },
-  {deep: true}
-)
 
 function openBathDelete() {
   showBathDelete.value = true
@@ -214,7 +181,7 @@ async function batchDelete() {
     clearError.value = typeof error?.code === 'number' && error.message ? error.message : t('clearRetry')
     if (status) clearError.value += ` (HTTP ${status}${ray ? ', Ray ID ' + ray : ''})`
   } finally {
-    if (pendingClear.value) sysEmailScroll.value?.refreshList?.()
+    if (pendingClear.value) void refresh()
     clearLoading.value = false
   }
 }
@@ -229,82 +196,31 @@ function rightSearch(type, value) {
   })
 }
 
-function jumpContent(email) {
-  emailStore.contentData.email = emailStore.toContentEmail(email)
-  emailStore.contentData.delType = 'physics'
-  emailStore.contentData.showStar = false
-  emailStore.contentData.showReply = false
-  router.push({name: 'content', params: {mailbox: 'all-mail'}})
+const openingId = ref(null)
+let detailRequest = 0
+function cancelOpen() {
+  detailRequest++
+  openingId.value = null
 }
+watch([filters, size, loading], cancelOpen)
+onDeactivated(cancelOpen)
 
-
-function getEmailList(emailId, size) {
-  const search = allEmailStore.searchParams
-  const exclusions = exclusionParams.value
-  return emailStore.fetchList(full => allEmailList({
-    emailId,
-    size,
-    full,
-    includeTotal: full ? 0 : undefined,
-    timeSort: params.timeSort,
-    type: search.status || 'all',
-    text: search.text,
-    searchType: search.type,
-    startDate: search.startDate,
-    endDate: search.endDate,
-    ...exclusions,
-  }))
-}
-
-// 短时间多条推送合并成一次补拉。
-function schedulePullLatest() {
-  if (pullTimer) {
-    window.clearTimeout(pullTimer)
-  }
-  pullTimer = window.setTimeout(() => {
-    pullTimer = null
-    void pullLatest()
-  }, 150)
-}
-
-// 按当前列表最新 id 拉取之后的新邮件并插入。
-async function pullLatest() {
-  const latestId = sysEmailScroll.value.latestEmail?.emailId
-
-  if (!latestId && latestId !== 0) {
-    return
-  }
-
-  if (sysEmailScroll.value.firstLoad) {
-    return
-  }
-
-  const search = allEmailStore.searchParams
-  if (search.text || search.startDate || search.endDate || (search.status && search.status !== 'all' && search.status !== 'receive')) {
-    return
-  }
-
+async function jumpContent({emailId}) {
+  if (openingId.value === emailId || loading.value) return
+  const request = ++detailRequest
+  openingId.value = emailId
   try {
-    const curTimeSort = params.timeSort
-    const list = await allEmailLatest(latestId, exclusionParams.value)
-
-    if (list.length === 0 || search !== allEmailStore.searchParams || params.timeSort !== curTimeSort) {
-      return
-    }
-
-    emailStore.applyFullList(list)
-
-    for (let email of list) {
-      if (search !== allEmailStore.searchParams || params.timeSort !== curTimeSort) return
-      sysEmailScroll.value.addItem(email)
-      await sleep(50)
-    }
-  } catch (e) {
-    if (e.code === 401 || e.code === 403) {
-      settingStore.settings.autoRefresh = 0;
-      allEmailWs.sync();
-    }
-    console.error(e)
+    const email = await getAllEmailPageDetail(emailId)
+    if (request !== detailRequest) return
+    emailStore.applyFullList([email])
+    Object.assign(emailStore.contentData, {
+      email: emailStore.toContentEmail(email), delType: 'physics', showStar: false, showReply: false, showUnread: false,
+    })
+    await router.push({name: 'content', params: {mailbox: 'all-mail'}})
+  } catch (error) {
+    if (request === detailRequest && error?.code === 404) deleted([emailId])
+  } finally {
+    if (request === detailRequest) openingId.value = null
   }
 }
 
@@ -346,11 +262,43 @@ async function pullLatest() {
 </style>
 <style scoped lang="scss">
 .email-list-box {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
   height: 100%;
   width: 100%;
   overflow: hidden;
 }
 
+.mail-total {
+  align-self: center;
+}
+
+.mail-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 15px;
+  border-top: 1px solid var(--el-border-color-lighter);
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+
+  select {
+    padding: 2px 4px;
+    border: 1px solid var(--el-border-color);
+    border-radius: var(--el-border-radius-base);
+    background: var(--el-bg-color);
+    color: inherit;
+    font: inherit;
+  }
+  .el-button { margin: 0; }
+}
+
+.page-status {
+  margin-right: auto;
+  &:empty { display: none; }
+}
 
 .clear-email {
   display: flex;

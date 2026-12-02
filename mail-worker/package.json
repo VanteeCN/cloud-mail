@@ -7,6 +7,7 @@
 		"dev:mobile": "wrangler dev --local --config wrangler-mobile-local.toml --ip 127.0.0.1 --port 18787 --persist-to .wrangler/mobile-local",
 		"test:mobile": "vitest run --config vitest.mobile.config.js",
 		"test:cleanup": "vitest run --config vitest.cleanup.config.js",
+		"test:mail-pages": "vitest run --config vitest.mail-pages.config.js",
 		"dev": "wrangler dev --config wrangler-dev.toml",
 		"test": "wrangler deploy --config wrangler-test.toml",
 		"deploy": "wrangler deploy",
