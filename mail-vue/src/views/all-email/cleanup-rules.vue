@@ -15,13 +15,16 @@
                 <el-option v-for="(label, value) in matchTypes" :key="value" :value="value" :label="t(label)"/>
               </el-select>
             </el-form-item>
-            <el-form-item :label="t('cleanupMinAge')">
-              <el-input-number v-model="draft.filters.minAgeDays" :min="0" :max="3650" :precision="0" controls-position="right"/>
-            </el-form-item>
             <el-form-item :label="t('cleanupFrequency')">
               <el-select v-model="draft.intervalHours">
                 <el-option v-for="hours in [1, 6, 24]" :key="hours" :value="hours" :label="t(frequency[hours])"/>
               </el-select>
+            </el-form-item>
+            <el-form-item :label="t('cleanupMinAge')">
+              <el-input-number v-model="draft.filters.minAgeDays" :min="0" :max="3650" :precision="0" controls-position="right"/>
+            </el-form-item>
+            <el-form-item :label="t('cleanupDelayMinutes')">
+              <el-input-number v-model="draft.filters.minAgeMinutes" :min="0" :max="3650 * 24 * 60" :precision="0" controls-position="right"/>
             </el-form-item>
             <el-form-item :label="t('enableCleanupRule')">
               <el-switch v-model="draft.enabled"/>
@@ -82,8 +85,11 @@ const loaded = ref(false);
 const busy = ref(false);
 const errorText = ref('');
 const previewTotal = ref(null);
-const hasCondition = computed(() => draft.value && (draft.value.filters.minAgeDays > 0 ||
-    fields.some(({key}) => draft.value.filters[key].trim())));
+const hasCondition = computed(() => {
+  const filters = draft.value?.filters;
+  return filters && Number.isInteger(filters.minAgeDays) && Number.isInteger(filters.minAgeMinutes) &&
+      (filters.minAgeDays > 0 || filters.minAgeMinutes > 0 || fields.some(({key}) => filters[key]?.trim()));
+});
 
 watch(() => draft.value?.filters, () => { previewTotal.value = null; }, {deep: true});
 
@@ -94,7 +100,9 @@ function date(at) {
 function describe(filters) {
   const terms = fields.filter(({key}) => filters[key]).map(({key, label}) =>
       t('cleanupTextCondition', {field: t(label), mode: t(matchTypes[filters.type]), value: filters[key]}));
-  if (filters.minAgeDays) terms.push(t('cleanupAgeCondition', {days: filters.minAgeDays}));
+  const {minAgeDays: days, minAgeMinutes: minutes} = filters;
+  if (minutes) terms.push(t(days ? 'cleanupAgeDaysMinutes' : 'cleanupAgeMinutes', {days, minutes}));
+  else if (days) terms.push(t('cleanupAgeCondition', {days}));
   return terms.join(' · ');
 }
 
@@ -126,9 +134,9 @@ function reset() {
 
 function edit(rule) {
   errorText.value = '';
-  draft.value = rule ? {...rule, filters: {...rule.filters}} : {
+  draft.value = rule ? {...rule, filters: {minAgeDays: 0, minAgeMinutes: 0, ...rule.filters}} : {
     id: crypto.randomUUID(), revision: 0, intervalHours: 1, enabled: false,
-    filters: {subject: '', sendName: '', sendEmail: '', toEmail: '', type: 'include', minAgeDays: 0},
+    filters: {subject: '', sendName: '', sendEmail: '', toEmail: '', type: 'include', minAgeDays: 0, minAgeMinutes: 0},
   };
 }
 

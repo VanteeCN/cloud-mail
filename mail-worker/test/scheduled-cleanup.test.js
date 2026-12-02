@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:test';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import rules from '../src/service/mail-cleanup-rule-service';
 import emailService from '../src/service/email-service';
 import schema from '../../doc/migrations/scheduled-mail-cleanup.sql?raw';
@@ -7,6 +7,7 @@ import readWindow from '../../doc/migrations/cleanup-read-window.sql?raw';
 
 const c = { env };
 const hour = 3_600_000;
+const minute = 60_000;
 const date = at => new Date(at).toISOString().slice(0, 19).replace('T', ' ');
 
 beforeAll(async () => {
@@ -45,6 +46,12 @@ describe('conditional mail cleanup', () => {
 			await expect(rules.preview(c, filters)).rejects.toMatchObject({code: 400});
 		}
 		await expect(addRule({subject: 'hi'}, 2)).rejects.toMatchObject({code: 400});
+		for (const minAgeMinutes of [-1, 1.5, '30', null, 3650 * 24 * 60 + 1]) {
+			const filters = {subject: 'hi', minAgeMinutes};
+			await expect(addRule(filters)).rejects.toMatchObject({code: 400});
+			await expect(rules.preview(c, filters)).rejects.toMatchObject({code: 400});
+		}
+		await expect(addRule({minAgeMinutes: 0})).rejects.toMatchObject({code: 400});
 		expect(await rules.list(c)).toEqual([]);
 	});
 
@@ -63,6 +70,49 @@ describe('conditional mail cleanup', () => {
 		expect(await countMail()).toBe(0);
 	});
 
+	it.each([1, 6, 24])('keeps new mail until it is old enough at a scheduled %i-hour run', async hours => {
+		const rule = await addRule({subject: 'receipt', minAgeMinutes: 30}, hours);
+		const tick = rule.nextRunAt;
+		const insert = env.db.prepare('INSERT INTO email(subject,user_id,create_time) VALUES(?,?,?)');
+		for (const [subject, userId, age] of [
+			['receipt', 1, 30 * minute],
+			['receipt', 1, 30 * minute - 1000],
+			['receipt', 1, 1000],
+			['receipt', 2, hour],
+			['other', 1, hour],
+		]) await insert.bind(subject, userId, date(tick - age)).run();
+		await env.db.exec("INSERT INTO attachments VALUES (3, 'shared'), (4, 'shared');\nINSERT INTO star VALUES (3);");
+
+		const now = vi.spyOn(Date, 'now').mockReturnValue(tick);
+		try {
+			expect(await rules.preview(c, rule.filters)).toEqual({total: 1});
+		} finally {
+			now.mockRestore();
+		}
+		await rules.runDue(c, tick);
+		const ids = async () => (await env.db.prepare('SELECT email_id FROM email ORDER BY email_id').all()).results.map(x => x.email_id);
+		expect(await ids()).toEqual([2, 3, 4, 5]);
+		for (const table of ['attachments', 'star']) expect(await env.db.prepare(`SELECT email_id FROM ${table} WHERE email_id = 3`).first('email_id')).toBe(3);
+		await rules.runDue(c, tick + 30 * minute);
+		expect(await ids()).toEqual([2, 3, 4, 5]);
+		await rules.runDue(c, tick + hours * hour);
+		expect(await ids()).toEqual([4, 5]);
+		expect((await env.db.prepare('SELECT email_id FROM attachments').all()).results).toEqual([{email_id: 4}]);
+		expect(await env.db.prepare('SELECT email_id FROM star').first('email_id')).toBeNull();
+	});
+
+	it('keeps a saved delay when an older client omits it and honors explicit zero and stale revisions', async () => {
+		const rule = await addRule({minAgeMinutes: 90});
+		const edit = (revision, filters) => rules.save(c, rule.id, {revision, filters, enabled: false, intervalHours: 6});
+		await edit(rule.revision, {subject: 'receipt', minAgeDays: 1});
+		expect((await rules.list(c))[0].filters).toMatchObject({minAgeDays: 1, minAgeMinutes: 90});
+		await expect(edit(rule.revision, {subject: 'receipt', minAgeMinutes: 0})).rejects.toMatchObject({code: 409});
+		await edit(rule.revision + 1, {subject: 'receipt', minAgeDays: 1, minAgeMinutes: 0});
+		const [updated] = await rules.list(c);
+		expect(updated.filters.minAgeDays).toBe(1);
+		expect(updated.filters).not.toHaveProperty('minAgeMinutes');
+	});
+
 	it('uses the same literal text, age and excluded-owner conditions for preview and execution', async () => {
 		const rule = await addRule({subject: '%_!', sendName: 'team', sendEmail: 'notify', toEmail: 'ops', type: 'include', minAgeDays: 2});
 		const insert = env.db.prepare('INSERT INTO email(subject, name, send_email, to_email, user_id, create_time) VALUES (?, ?, ?, ?, ?, ?)');
@@ -78,11 +128,11 @@ describe('conditional mail cleanup', () => {
 		for (const table of ['attachments', 'star']) expect((await env.db.prepare(`SELECT email_id FROM ${table}`).all()).results).toEqual([{email_id: 3}]);
 	});
 
-	it('resumes a bounded run with a fixed upper ID and age cutoff', async () => {
-		const rule = await addRule({minAgeDays: 1}, 6);
+	it.each([0, 30])('resumes a bounded run with a fixed upper ID and a cutoff of one day plus %i minutes', async minutes => {
+		const rule = await addRule({minAgeDays: 1, minAgeMinutes: minutes}, 6);
 		await env.db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 2100)
 			INSERT INTO email(subject, user_id) SELECT 'old', 1 FROM n`).run();
-		await env.db.prepare('INSERT INTO email(user_id, create_time) VALUES (1, ?)').bind(date(rule.nextRunAt - 24 * hour + 1000)).run();
+		await env.db.prepare('INSERT INTO email(user_id, create_time) VALUES (1, ?)').bind(date(rule.nextRunAt - 24 * hour - minutes * minute + 1000)).run();
 		expect(await rules.runDue(c, rule.nextRunAt)).toBe(true);
 		expect((await rules.list(c))[0]).toMatchObject({runAt: rule.nextRunAt, runDeleted: 2000});
 		await mail('arrived after the snapshot');
@@ -149,8 +199,8 @@ describe('conditional mail cleanup', () => {
 		expect(await countMail()).toBe(0);
 	});
 
-	it('bounds repeated substring searches by the new date range in D1', async () => {
-		const rule = await addRule({subject: 'needle', type: 'include'});
+	it.each([0, 30])('bounds repeated substring searches in D1 with a delay of %i minutes', async minutes => {
+		const rule = await addRule({subject: 'needle', type: 'include', minAgeMinutes: minutes});
 		await env.db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 3000)
 			INSERT INTO email(subject, user_id) SELECT 'old', 1 FROM n`).run();
 		await rules.runDue(c, rule.nextRunAt);

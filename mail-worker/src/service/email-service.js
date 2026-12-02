@@ -1033,6 +1033,8 @@ const emailService = {
 			emailValues.toEmail = email;
 			emailValues.toName = emailUtils.getName(email);
 			emailValues.emailId = null;
+			// Use this recipient's insertion time for retention even if internal delivery took a while.
+			delete emailValues.createTime;
 
 			let accountRow = allAccounts.find(accountRow => accountRow.email.toLowerCase() === email.toLowerCase());
 

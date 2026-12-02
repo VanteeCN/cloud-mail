@@ -8,6 +8,7 @@ import { CLEAR_PAGE_SIZE, cleanupPage, clearTextFilters, mailDeletionStatements 
 import attService from './att-service';
 
 const HOUR = 3_600_000;
+const MINUTES_PER_DAY = 24 * 60;
 const PAGE_BUDGET = 4;
 const intervals = [1, 6, 24];
 const textFields = ['subject', 'sendName', 'sendEmail', 'toEmail'];
@@ -19,23 +20,26 @@ function invalid() {
 	return new BizError(t('invalidClearFilters'), 400);
 }
 
-function normalizeFilters(input) {
+function normalizeFilters(input, previousMinutes = 0) {
 	if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid();
-	if (Object.keys(input).some(key => ![...textFields, 'type', 'minAgeDays'].includes(key))) throw invalid();
-	const { type = 'eq', minAgeDays = 0 } = input;
+	if (Object.keys(input).some(key => ![...textFields, 'type', 'minAgeDays', 'minAgeMinutes'].includes(key))) throw invalid();
+	const { type = 'eq', minAgeDays = 0, minAgeMinutes = previousMinutes } = input;
 	if (!['eq', 'left', 'include'].includes(type) || !Number.isInteger(minAgeDays) || minAgeDays < 0 || minAgeDays > 3650) throw invalid();
+	if (!Number.isInteger(minAgeMinutes) || minAgeMinutes < 0 || minAgeMinutes > 3650 * MINUTES_PER_DAY) throw invalid();
 	const filters = { type, minAgeDays };
+	if (minAgeMinutes) filters.minAgeMinutes = minAgeMinutes;
 	for (const key of textFields) {
 		const value = input[key] ?? '';
 		if (typeof value !== 'string' || value.length > 256) throw invalid();
 		filters[key] = value.trim();
 	}
-	if (!minAgeDays && !textFields.some(key => filters[key])) throw new BizError(t('emptyCleanupRule'), 400);
+	if (!minAgeDays && !minAgeMinutes && !textFields.some(key => filters[key])) throw new BizError(t('emptyCleanupRule'), 400);
 	return filters;
 }
 
 function cutoffAt(filters, at) {
-	return new Date(at - filters.minAgeDays * 24 * HOUR).toISOString().slice(0, 19).replace('T', ' ');
+	const minutes = filters.minAgeDays * MINUTES_PER_DAY + (filters.minAgeMinutes ?? 0);
+	return new Date(at - minutes * 60_000).toISOString().slice(0, 19).replace('T', ' ');
 }
 
 function conditions(filters, cutoff) {
@@ -137,8 +141,17 @@ export default {
 		const { revision, filters, intervalHours, enabled } = input || {};
 		checkRevision(id, revision);
 		if (!intervals.includes(intervalHours) || typeof enabled !== 'boolean') throw invalid();
-		const data = [JSON.stringify(normalizeFilters(filters)), intervalHours, Number(enabled), enabled ? nextSlot(Date.now(), intervalHours) : null];
 		const db = c.env.db;
+		// Older clients can edit or pause a rule without sending the minute field. Only an explicit zero clears its delay.
+		let previousMinutes = 0;
+		if (revision > 0 && filters && !Object.hasOwn(filters, 'minAgeMinutes')) {
+			previousMinutes = await db.prepare(`SELECT json_extract(filters, '$.minAgeMinutes') AS minutes
+				FROM mail_cleanup_rule WHERE rule_id = ? AND revision = ?`).bind(id, revision).first('minutes') ?? 0;
+		}
+		const data = [
+			JSON.stringify(normalizeFilters(filters, previousMinutes)), intervalHours, Number(enabled),
+			enabled ? nextSlot(Date.now(), intervalHours) : null,
+		];
 		const result = revision === 0
 			? await db.prepare(`INSERT INTO mail_cleanup_rule (filters, interval_hours, enabled, next_run_at, rule_id)
 				VALUES (?, ?, ?, ?, ?) ON CONFLICT(rule_id) DO NOTHING`).bind(...data, id).run()
