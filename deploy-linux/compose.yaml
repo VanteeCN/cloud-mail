@@ -1,0 +1,46 @@
+services:
+  mail:
+    build:
+      context: ..
+      dockerfile: deploy-linux/Dockerfile
+    env_file:
+      - ${CLOUD_MAIL_ENV_FILE:-.env}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8080}:8080"
+      - "${SMTP_BIND:-0.0.0.0}:${SMTP_PORT:-25}:25"
+    volumes:
+      - mail-data:/data
+      - mail-queue:/var/spool/postfix
+      - ./tls:/tls:ro
+    restart: unless-stopped
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD-SHELL", "postfix status >/dev/null 2>&1 && node -e \"fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      start_period: 45s
+      retries: 5
+  https:
+    image: caddy:2.10.2-alpine
+    profiles: [https]
+    depends_on:
+      mail:
+        condition: service_healthy
+    environment:
+      SITE_HOST: ${SITE_HOST:-mail.example.com}
+    ports:
+      - "${HTTPS_BIND:-0.0.0.0}:80:80"
+      - "${HTTPS_BIND:-0.0.0.0}:443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+
+volumes:
+  mail-data:
+  mail-queue:
+  caddy-data:
+  caddy-config:

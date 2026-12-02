@@ -1,0 +1,24 @@
+{
+  "name": "cloud-mail-linux",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=24"},
+  "scripts": {
+    "build": "node build-worker.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "http-proxy": "1.18.1",
+    "miniflare": "4.20260730.0",
+    "nodemailer": "10.6.2",
+    "smtp-server": "3.21.8"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.3"
+  },
+  "overrides": {
+    "sharp": "0.35.6",
+    "undici": "7.30.2",
+    "ws": "8.23.1"
+  }
+}
